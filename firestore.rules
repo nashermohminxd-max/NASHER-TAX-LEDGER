@@ -1,0 +1,595 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Primitive Helpers
+    // ------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser()
+        && (
+          request.auth.token.email == 'staff.npbservices@gmail.com'
+          || callerEmail() == 'staff.npbservices@gmail.com'
+        );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isReqStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNullableNum(val) {
+      return val == null || (val is number && val >= -1000000000000 && val <= 1000000000000);
+    }
+
+    function isValidStringList(val, maxItems, maxItemLen) {
+      return val is list
+        && val.size() <= maxItems
+        && (val.size() == 0 || (val[0] is string && val[0].size() <= maxItemLen));
+    }
+
+    function isValidPreviewRowMaps(val) {
+      return val is list
+        && val.size() <= 25
+        && (
+          val.size() == 0
+          || (
+            val[0] is map
+            && val[0].keys().hasOnly(['cells'])
+            && val[0].cells is list
+            && val[0].cells.size() <= 100
+          )
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // ------------------------------------------------------------------------
+    function isValidAdminGrant(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == adminId
+        && isReqStr(data.email, 3, 160)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'clientDirectoryId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'clientDirectoryId', 'inviteId', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isReqStr(data.email, 3, 160)
+        && isStr(data.fullName, 200)
+        && data.role in ['admin', 'client']
+        && (data.clientDirectoryId == null || isValidId(data.clientDirectoryId))
+        && (!('inviteId' in data) || data.inviteId == null || isValidId(data.inviteId))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidClientInvite(data) {
+      return data.keys().hasAll(['email', 'clientDirectoryId', 'companyName', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'clientDirectoryId', 'companyName', 'createdBy', 'createdAt', 'updatedAt'])
+        && isReqStr(data.email, 3, 160)
+        && isValidId(data.clientDirectoryId)
+        && isReqStr(data.companyName, 1, 200)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidClientDirectory(data) {
+      return data.keys().hasAll([
+          'slug', 'companyName', 'tradeName', 'tin', 'rdoCode',
+          'taxClassification', 'storageQuotaBytes', 'assignedEmail',
+          'accountTitles', 'monthCover', 'yearCover', 'customYears',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'slug', 'companyName', 'tradeName', 'tin', 'rdoCode',
+          'taxClassification', 'storageQuotaBytes', 'assignedEmail',
+          'accountTitles', 'monthCover', 'yearCover', 'customYears',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.slug)
+        && isReqStr(data.companyName, 1, 200)
+        && isStr(data.tradeName, 200)
+        && isStr(data.tin, 32)
+        && isStr(data.rdoCode, 24)
+        && data.taxClassification in ['VAT', 'NON_VAT']
+        && data.storageQuotaBytes is int
+        && data.storageQuotaBytes >= 0
+        && data.storageQuotaBytes <= 1099511627776
+        && isStr(data.assignedEmail, 160)
+        && isValidStringList(data.accountTitles, 200, 150)
+        && isStr(data.monthCover, 24)
+        && isStr(data.yearCover, 16)
+        && isValidStringList(data.customYears, 30, 16)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidLedgerEntry(data, clientId) {
+      return data.keys().hasAll([
+          'clientDirectoryId', 'assignedEmail', 'entryKind', 'auditStatus', 'auditNote',
+          'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
+          'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
+          'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
+          'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',
+          'wtGoods1', 'wtServices2', 'wtRental5', 'wtVat5', 'actual',
+          'remarks', 'applyGovtVat5', 'manualOverride',
+          'clientCreatedAt', 'clientUpdatedAt', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientDirectoryId', 'assignedEmail', 'splitGroupId', 'entryKind', 'auditStatus', 'auditNote',
+          'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
+          'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
+          'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
+          'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',
+          'wtGoods1', 'wtServices2', 'wtRental5', 'wtVat5', 'actual',
+          'remarks', 'applyGovtVat5', 'manualOverride',
+          'clientCreatedAt', 'clientUpdatedAt', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.clientDirectoryId == clientId
+        && isStr(data.assignedEmail, 160)
+        && (!('splitGroupId' in data) || data.splitGroupId == null || isStr(data.splitGroupId, 128))
+        && data.entryKind in ['SALES', 'PURCHASES', 'EXPENSE']
+        && data.auditStatus in ['PENDING', 'APPROVED', 'FLAGGED']
+        && isStr(data.auditNote, 500)
+        && isStr(data.date, 32)
+        && isStr(data.month, 24)
+        && isStr(data.branchTradeName, 200)
+        && isStr(data.payor, 250)
+        && isStr(data.tin, 32)
+        && isStr(data.address, 300)
+        && isStr(data.address2, 300)
+        && data.category in ['N/A', 'GOODS', 'SERVICES', 'RENTAL']
+        && data.privateOrGovt in ['PRIVATE', 'GOVT']
+        && data.payeeClassification in ['N/A', 'INDIVIDUAL', 'CORP']
+        && isStr(data.supportingDocs, 120)
+        && isStr(data.referenceNo, 120)
+        && isStr(data.particular, 300)
+        && isStr(data.accountTitle, 150)
+        && data.withholdingAgent in ['YES', 'NO']
+        && isNullableNum(data.nonVatExempt)
+        && isNullableNum(data.grossOfVat)
+        && isNullableNum(data.netOfVat)
+        && isNullableNum(data.vat)
+        && isNullableNum(data.total)
+        && isNullableNum(data.wtGoods1)
+        && isNullableNum(data.wtServices2)
+        && isNullableNum(data.wtRental5)
+        && isNullableNum(data.wtVat5)
+        && isNullableNum(data.actual)
+        && isStr(data.remarks, 500)
+        && data.applyGovtVat5 is bool
+        && data.manualOverride is bool
+        && isStr(data.clientCreatedAt, 64)
+        && isStr(data.clientUpdatedAt, 64)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTinRecord(data, clientId) {
+      return data.keys().hasAll([
+          'clientDirectoryId', 'assignedEmail', 'tin', 'digits', 'payor',
+          'branchTradeName', 'address', 'address2',
+          'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
+          'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientDirectoryId', 'assignedEmail', 'tin', 'digits', 'payor',
+          'branchTradeName', 'address', 'address2',
+          'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
+          'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.clientDirectoryId == clientId
+        && isStr(data.assignedEmail, 160)
+        && isStr(data.tin, 32)
+        && isReqStr(data.digits, 1, 24)
+        && data.digits.matches('^[0-9]+$')
+        && isStr(data.payor, 250)
+        && isStr(data.branchTradeName, 200)
+        && isStr(data.address, 300)
+        && isStr(data.address2, 300)
+        && data.defaultPrivateOrGovt in ['PRIVATE', 'GOVT']
+        && data.defaultCategory in ['N/A', 'GOODS', 'SERVICES', 'RENTAL']
+        && data.defaultTaxStatus in ['VATABLE', 'NON_VAT']
+        && data.defaultPayeeClassification in ['N/A', 'INDIVIDUAL', 'CORP']
+        && isStr(data.defaultAccountTitle, 150)
+        && data.defaultWithholdingAgent in ['YES', 'NO']
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidVaultFile(data, clientId) {
+      return data.keys().hasAll([
+          'clientDirectoryId', 'assignedEmail', 'fileName', 'storagePath', 'bucketName',
+          'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
+          'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
+          'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientDirectoryId', 'assignedEmail', 'fileName', 'storagePath', 'bucketName',
+          'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
+          'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
+          'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.clientDirectoryId == clientId
+        && isStr(data.assignedEmail, 160)
+        && isReqStr(data.fileName, 1, 255)
+        && !data.fileName.matches('.*\\.\\..*')
+        && isReqStr(data.storagePath, 1, 512)
+        && !data.storagePath.matches('.*\\.\\..*')
+        && !data.storagePath.matches('^/.*')
+        && data.bucketName == 'ledger-vault'
+        && data.sizeBytes is int
+        && data.sizeBytes >= 0
+        && data.sizeBytes <= 5368709120
+        && isStr(data.taxYear, 16)
+        && isStr(data.taxPeriod, 64)
+        && data.entryScope in ['GENERAL', 'SALES', 'PURCHASES', 'EXPENSE', 'SLP']
+        && isStr(data.sheetName, 128)
+        && isValidStringList(data.previewHeaders, 100, 200)
+        && isValidPreviewRowMaps(data.previewRowMaps)
+        && isStr(data.uploadedBy, 128)
+        && isStr(data.uploadedByEmail, 160)
+        && isStr(data.notes, 500)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function parentDirectory(clientId) {
+      return get(/databases/$(database)/documents/clientDirectories/$(clientId));
+    }
+
+    function isDirectoryClientOwner(clientId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/clientDirectories/$(clientId))
+        && parentDirectory(clientId).data.assignedEmail == callerEmail();
+    }
+
+    function hasValidClientInvite(inviteId, clientDirId) {
+      return isValidId(inviteId)
+        && exists(/databases/$(database)/documents/clientInvites/$(inviteId))
+        && get(/databases/$(database)/documents/clientInvites/$(inviteId)).data.email == callerEmail()
+        && get(/databases/$(database)/documents/clientInvites/$(inviteId)).data.clientDirectoryId == clientDirId;
+    }
+
+    // ------------------------------------------------------------------------
+    // Collection Rules
+    // ------------------------------------------------------------------------
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow create: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminGrant(incoming(), adminId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminGrant(incoming(), adminId)
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == userId));
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (
+            request.auth.uid == userId
+            && incoming().email.lower() == callerEmail()
+            && incoming().role == 'client'
+            && (
+              incoming().clientDirectoryId == null
+              || ('inviteId' in incoming() && hasValidClientInvite(incoming().inviteId, incoming().clientDirectoryId))
+            )
+          )
+        );
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'fullName', 'role', 'clientDirectoryId', 'inviteId', 'updatedAt']))
+          || (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && (
+              (
+                incoming().clientDirectoryId == existing().clientDirectoryId
+                && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
+              )
+              || (
+                existing().clientDirectoryId == null
+                && incoming().clientDirectoryId != null
+                && ('inviteId' in incoming())
+                && hasValidClientInvite(incoming().inviteId, incoming().clientDirectoryId)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'clientDirectoryId', 'inviteId', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /clientInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || (isVerifiedUser() && existing().email == callerEmail()));
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && existing().email == callerEmail());
+      allow create: if isValidId(inviteId)
+        && isAdmin()
+        && isValidClientInvite(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/clientDirectories/$(incoming().clientDirectoryId));
+      allow update: if isValidId(inviteId)
+        && isAdmin()
+        && isValidClientInvite(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'clientDirectoryId', 'companyName', 'updatedAt']);
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    match /clientDirectories/{clientId} {
+      allow get: if isValidId(clientId) && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail()));
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail());
+      allow create: if isValidId(clientId)
+        && isAdmin()
+        && isValidClientDirectory(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(clientId)
+        && isVerifiedUser()
+        && isValidClientDirectory(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'slug', 'companyName', 'tradeName', 'tin', 'rdoCode',
+            'taxClassification', 'storageQuotaBytes', 'assignedEmail',
+            'accountTitles', 'monthCover', 'yearCover', 'customYears', 'updatedAt'
+          ]))
+          || (
+            existing().assignedEmail == callerEmail()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountTitles', 'monthCover', 'yearCover', 'customYears', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(clientId) && isAdmin();
+
+      match /ledgerEntries/{entryId} {
+        allow get: if isValidId(clientId)
+          && isValidId(entryId)
+          && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
+        allow list: if isBootstrappedAdmin()
+          || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
+        allow create: if isValidId(clientId)
+          && isValidId(entryId)
+          && isVerifiedUser()
+          && isValidLedgerEntry(incoming(), clientId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            isAdmin()
+            || (
+              isDirectoryClientOwner(clientId)
+              && incoming().assignedEmail == parentDirectory(clientId).data.assignedEmail
+              && incoming().auditStatus == 'PENDING'
+              && incoming().auditNote == ''
+            )
+          );
+        allow update: if isValidId(clientId)
+          && isValidId(entryId)
+          && isVerifiedUser()
+          && isValidLedgerEntry(incoming(), clientId)
+          && incoming().clientDirectoryId == existing().clientDirectoryId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              isAdmin()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignedEmail', 'splitGroupId', 'entryKind', 'auditStatus', 'auditNote',
+                'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
+                'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
+                'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
+                'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',
+                'wtGoods1', 'wtServices2', 'wtRental5', 'wtVat5', 'actual',
+                'remarks', 'applyGovtVat5', 'manualOverride', 'clientUpdatedAt', 'updatedAt'
+              ])
+            )
+            || (
+              isDirectoryClientOwner(clientId)
+              && incoming().auditStatus == existing().auditStatus
+              && incoming().auditNote == existing().auditNote
+              && incoming().assignedEmail == existing().assignedEmail
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'splitGroupId', 'entryKind',
+                'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
+                'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
+                'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
+                'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',
+                'wtGoods1', 'wtServices2', 'wtRental5', 'wtVat5', 'actual',
+                'remarks', 'applyGovtVat5', 'manualOverride', 'clientUpdatedAt', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(clientId)
+          && isValidId(entryId)
+          && (isAdmin() || isDirectoryClientOwner(clientId));
+      }
+
+      match /tinDirectory/{tinId} {
+        allow get: if isValidId(clientId)
+          && isValidId(tinId)
+          && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
+        allow list: if isBootstrappedAdmin()
+          || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
+        allow create: if isValidId(clientId)
+          && isValidId(tinId)
+          && isVerifiedUser()
+          && isValidTinRecord(incoming(), clientId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            isAdmin()
+            || (
+              isDirectoryClientOwner(clientId)
+              && incoming().assignedEmail == parentDirectory(clientId).data.assignedEmail
+            )
+          );
+        allow update: if isValidId(clientId)
+          && isValidId(tinId)
+          && isVerifiedUser()
+          && isValidTinRecord(incoming(), clientId)
+          && incoming().clientDirectoryId == existing().clientDirectoryId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              isAdmin()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignedEmail', 'tin', 'digits', 'payor',
+                'branchTradeName', 'address', 'address2',
+                'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
+                'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
+                'updatedAt'
+              ])
+            )
+            || (
+              isDirectoryClientOwner(clientId)
+              && incoming().assignedEmail == existing().assignedEmail
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'tin', 'digits', 'payor',
+                'branchTradeName', 'address', 'address2',
+                'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
+                'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(clientId)
+          && isValidId(tinId)
+          && (isAdmin() || isDirectoryClientOwner(clientId));
+      }
+
+      match /vaultFiles/{fileId} {
+        allow get: if isValidId(clientId)
+          && isValidId(fileId)
+          && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
+        allow list: if isBootstrappedAdmin()
+          || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
+        allow create: if isValidId(clientId)
+          && isValidId(fileId)
+          && isVerifiedUser()
+          && isValidVaultFile(incoming(), clientId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            isAdmin()
+            || (
+              isDirectoryClientOwner(clientId)
+              && incoming().assignedEmail == parentDirectory(clientId).data.assignedEmail
+            )
+          );
+        allow update: if isValidId(clientId)
+          && isValidId(fileId)
+          && isVerifiedUser()
+          && isValidVaultFile(incoming(), clientId)
+          && incoming().clientDirectoryId == existing().clientDirectoryId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              isAdmin()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignedEmail', 'fileName', 'storagePath', 'bucketName',
+                'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
+                'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
+                'notes', 'updatedAt'
+              ])
+            )
+            || (
+              isDirectoryClientOwner(clientId)
+              && incoming().assignedEmail == existing().assignedEmail
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'fileName', 'storagePath', 'bucketName',
+                'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
+                'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
+                'notes', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(clientId)
+          && isValidId(fileId)
+          && (
+            isAdmin()
+            || (isDirectoryClientOwner(clientId) && existing().storagePath.matches('.*/auto_.*'))
+          );
+      }
+    }
+  }
+}

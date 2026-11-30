@@ -39,7 +39,6 @@ export const clientDirectoryInputSchema = z.object({
   assignLogin: z.boolean(),
   email: safeString(160).optional(),
   password: z.string().max(256).optional(),
-  includeSampleRows: z.boolean().optional(),
 });
 
 export const assignCredentialsSchema = z.object({

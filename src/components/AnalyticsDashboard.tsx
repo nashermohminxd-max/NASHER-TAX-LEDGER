@@ -215,8 +215,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       : `${MONTH_SHORT_LABELS[monthCover as FilingMonth] ?? monthCover} ${yearCover}`;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="min-w-0 flex-1">
           <h2 className="font-display text-lg font-bold leading-snug text-slate-900">
             Tax Filing Analyzer &amp; Audit Summary
@@ -233,13 +233,13 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 max-w-full">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
           {monthCover !== 'ALL' && (
-            <div className="inline-flex flex-wrap max-w-full rounded-xl border border-white/90 bg-white/80 backdrop-blur-md p-1">
+            <div className="grid w-full sm:w-auto sm:inline-flex grid-cols-2 rounded-xl border border-white/90 bg-white/80 backdrop-blur-md p-1 h-10 sm:h-9">
               <button
                 type="button"
                 onClick={() => setPeriodFilterMode('COVERED')}
-                className={`inline-flex items-center justify-center rounded-lg px-3 py-1.5 text-xs font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex h-full items-center justify-center rounded-lg px-2.5 sm:px-3 text-xs font-semibold leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   periodFilterMode === 'COVERED'
                     ? 'bg-[#0B4DA2] text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -250,7 +250,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setPeriodFilterMode('ALL')}
-                className={`inline-flex items-center justify-center rounded-lg px-3 py-1.5 text-xs font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex h-full items-center justify-center rounded-lg px-2.5 sm:px-3 text-xs font-semibold leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   periodFilterMode === 'ALL'
                     ? 'bg-[#18181B] text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -261,19 +261,28 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             </div>
           )}
 
-          <div className="inline-flex flex-wrap max-w-full rounded-xl border border-white/90 bg-white/80 backdrop-blur-md p-1">
+          <div className="grid w-full sm:w-auto sm:inline-flex grid-cols-3 rounded-xl border border-white/90 bg-white/80 backdrop-blur-md p-1 h-10 sm:h-9">
             {(['SALES', 'PURCHASES', 'COMBINED'] as const).map((s) => (
               <button
                 key={s}
                 type="button"
                 onClick={() => setScope(s)}
-                className={`inline-flex items-center justify-center rounded-lg px-3 py-1.5 text-xs font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex h-full items-center justify-center rounded-lg px-2 sm:px-3 text-xs font-semibold leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   scope === s
                     ? 'bg-[#0B4DA2] text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {s === 'COMBINED' ? 'Combined Filing' : s === 'PURCHASES' ? 'EXPENSES' : 'SALES'}
+                {s === 'COMBINED' ? (
+                  <>
+                    <span className="hidden sm:inline">Combined Filing</span>
+                    <span className="sm:hidden">Combined</span>
+                  </>
+                ) : s === 'PURCHASES' ? (
+                  'EXPENSES'
+                ) : (
+                  'SALES'
+                )}
               </button>
             ))}
           </div>
@@ -281,41 +290,51 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       </div>
 
       {/* Primary KPI Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-          <div className="text-xs font-medium leading-normal text-slate-500">Total Gross &amp; Exempt</div>
-          <div className="mt-1 tabular-nums-mono text-2xl font-bold leading-normal text-slate-900 break-words">
-            ₱{formatAccounting(totals.total)}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+          <div>
+            <div className="text-[11px] sm:text-xs font-medium leading-normal text-slate-500">
+              Total Gross &amp; Exempt
+            </div>
+            <div className="mt-1 tabular-nums-mono text-lg sm:text-2xl font-bold leading-snug text-slate-900 break-words">
+              ₱{formatAccounting(totals.total)}
+            </div>
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-normal text-slate-500">
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs leading-normal text-slate-500">
             <span className="tabular-nums-mono">VATable: {formatAccounting(totals.grossOfVat)}</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums-mono">Non-VAT: {formatAccounting(totals.nonVatExempt)}</span>
           </div>
         </div>
 
-        <div className="min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-          <div className="text-xs font-medium leading-normal text-slate-500">
-            {scope === 'SALES'
-              ? 'Output VAT (12%)'
-              : scope === 'PURCHASES'
-              ? 'Input VAT (12%)'
-              : 'Total VAT Volume'}
+        <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+          <div>
+            <div className="text-[11px] sm:text-xs font-medium leading-normal text-slate-500">
+              {scope === 'SALES'
+                ? 'Output VAT (12%)'
+                : scope === 'PURCHASES'
+                ? 'Input VAT (12%)'
+                : 'Total VAT Volume'}
+            </div>
+            <div className="mt-1 tabular-nums-mono text-lg sm:text-2xl font-bold leading-snug text-slate-900 break-words">
+              ₱{formatAccounting(totals.vat)}
+            </div>
           </div>
-          <div className="mt-1 tabular-nums-mono text-2xl font-bold leading-normal text-slate-900 break-words">
-            ₱{formatAccounting(totals.vat)}
-          </div>
-          <div className="mt-2 text-xs leading-normal text-slate-500">
-            Net of VAT Base: <span className="tabular-nums-mono font-medium text-slate-700">{formatAccounting(totals.netOfVat)}</span>
+          <div className="mt-2 text-[11px] sm:text-xs leading-normal text-slate-500">
+            Net Base: <span className="tabular-nums-mono font-medium text-slate-700">{formatAccounting(totals.netOfVat)}</span>
           </div>
         </div>
 
-        <div className="min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-          <div className="text-xs font-medium leading-normal text-slate-500">Total Withholding Taxes</div>
-          <div className="mt-1 tabular-nums-mono text-2xl font-bold leading-normal text-slate-900 break-words">
-            ₱{formatAccounting(totals.totalWithholding)}
+        <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+          <div>
+            <div className="text-[11px] sm:text-xs font-medium leading-normal text-slate-500">
+              Total Withholding Taxes
+            </div>
+            <div className="mt-1 tabular-nums-mono text-lg sm:text-2xl font-bold leading-snug text-slate-900 break-words">
+              ₱{formatAccounting(totals.totalWithholding)}
+            </div>
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-normal text-slate-500 tabular-nums-mono">
+          <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-normal text-slate-500 tabular-nums-mono">
             <span>1%: {formatAccounting(totals.wtGoods1)}</span>
             <span>·</span>
             <span>2%: {formatAccounting(totals.wtServices2)}</span>
@@ -330,21 +349,23 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
           </div>
         </div>
 
-        <div className="min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-          <div className="text-xs font-medium leading-normal text-slate-500">
-            {scope === 'PURCHASES' ? 'Net Payable (Total - EWT)' : 'Actual vs. Expected Net'}
-          </div>
-          <div className="mt-1 tabular-nums-mono text-2xl font-bold leading-normal text-slate-900 break-words">
-            ₱{formatAccounting(scope === 'PURCHASES' ? totals.expectedNet : totals.actual)}
+        <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+          <div>
+            <div className="text-[11px] sm:text-xs font-medium leading-normal text-slate-500">
+              {scope === 'PURCHASES' ? 'Net Payable (Total - EWT)' : 'Actual vs. Expected Net'}
+            </div>
+            <div className="mt-1 tabular-nums-mono text-lg sm:text-2xl font-bold leading-snug text-slate-900 break-words">
+              ₱{formatAccounting(scope === 'PURCHASES' ? totals.expectedNet : totals.actual)}
+            </div>
           </div>
           {scope === 'PURCHASES' ? (
-            <div className="mt-2 text-xs leading-normal text-slate-500">
+            <div className="mt-2 text-[11px] sm:text-xs leading-normal text-slate-500">
               Across {totals.rowCount} purchase entries
             </div>
           ) : (
-            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-normal">
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs leading-normal">
               <span className="text-slate-500">
-                Expected: <span className="tabular-nums-mono">{formatAccounting(totals.expectedNet)}</span>
+                Exp: <span className="tabular-nums-mono">{formatAccounting(totals.expectedNet)}</span>
               </span>
               <span aria-hidden="true">·</span>
               <span
@@ -694,7 +715,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => onInspectFlaggedRows(item.mode)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-white px-2.5 py-1 text-xs font-medium leading-normal text-slate-700 hover:bg-[#F4F8FD] hover:text-[#0B4DA2] whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-slate-200/90 bg-white px-2.5 text-xs font-medium leading-normal text-slate-700 hover:bg-[#F4F8FD] hover:text-[#0B4DA2] whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <span>Review</span>
                     <ArrowRight className="h-3 w-3 shrink-0" />

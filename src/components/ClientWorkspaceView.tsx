@@ -6,11 +6,15 @@ import {
   BookOpen,
   Building2,
   CheckCircle2,
+  Cloud,
   FileSpreadsheet,
   KeyRound,
+  Loader2,
   LogOut,
   ShieldAlert,
   Trash2,
+  UserCircle2,
+  X,
 } from 'lucide-react';
 import { AnalyticsDashboard } from '@/components/AnalyticsDashboard';
 import { ChangePasswordModal } from '@/components/ChangePasswordModal';
@@ -24,6 +28,11 @@ import { LedgerTable } from '@/components/LedgerTable';
 import { MonthCoverBar } from '@/components/MonthCoverBar';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { useAuth } from '@/lib/authContext';
+import { isFirebaseConfigured } from '@/lib/firebase';
+import {
+  subscribeClientLedgerBundleCloud,
+  updateClientWorkspacePrefsCloud,
+} from '@/lib/firebaseStore';
 import {
   clearLedgerRowsPeriodRemote,
   deleteLedgerRowRemote,
@@ -77,7 +86,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   isAdminMode = false,
   onBackToAdmin,
 }) => {
-  const { user, signOut, isSupabaseMode } = useAuth();
+  const { user, signOut, isSupabaseMode, isCloudSyncMode, signInWithGoogle } = useAuth();
 
   const [section, setSection] = useState<WorkspaceSection>('LEDGER');
   const [ledgerTab, setLedgerTab] = useState<LedgerEntryKind>('SALES');
@@ -97,6 +106,8 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const [exportModalFormat, setExportModalFormat] = useState<ExportFormat | null>(null);
   const [confirmAction, setConfirmAction] = useState<'CLEAR_LEDGER' | null>(null);
   const [showChangePassword, setShowChangePassword] = useState(false);
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
+  const [cloudConnecting, setCloudConnecting] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const csvInputRef = useRef<HTMLInputElement>(null);
@@ -106,6 +117,13 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const monthCoverRef = useRef<string>(monthCover);
   const yearCoverRef = useRef<string>(yearCover);
   const vaultSyncChainRef = useRef<Promise<void>>(Promise.resolve());
+  const reconciledClientRef = useRef<string | null>(null);
+  const lastCloudPrefsRef = useRef<{
+    monthCover: string;
+    yearCover: string;
+    accountTitlesJson: string;
+    customYearsJson: string;
+  } | null>(null);
 
   monthCoverRef.current = monthCover;
   yearCoverRef.current = yearCover;
@@ -190,9 +208,109 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const syncPeriodsRef = useRef(syncPeriodsToAdminVault);
   syncPeriodsRef.current = syncPeriodsToAdminVault;
 
+  const reconcileVaultForBundle = useCallback(
+    (
+      targetClientId: string,
+      bundle: {
+        salesRows: LedgerRow[];
+        expenseRows: LedgerRow[];
+        monthCover: string;
+        yearCover: string;
+      },
+      isActive: () => boolean
+    ) => {
+      if (bundle.salesRows.length === 0 && bundle.expenseRows.length === 0) return;
+      void listVaultFiles(targetClientId)
+        .then(async (existingFiles) => {
+          if (!isActive()) return;
+          const hasConsolidatedAutoFile = (month: string, year: string) => {
+            const taxPeriod = `${month}-${year}`;
+            return existingFiles.some(
+              (f) =>
+                f.storagePath.includes('/auto_') &&
+                f.entryScope === 'SLP' &&
+                f.taxPeriod === taxPeriod
+            );
+          };
+
+          const missingSales = bundle.salesRows.filter((r) => {
+            const p = resolveRowPeriod(r, bundle.monthCover, bundle.yearCover);
+            return !hasConsolidatedAutoFile(p.month, p.year);
+          });
+          const missingExpenses = bundle.expenseRows.filter((r) => {
+            const p = resolveRowPeriod(r, bundle.monthCover, bundle.yearCover);
+            return !hasConsolidatedAutoFile(p.month, p.year);
+          });
+
+          if (missingSales.length > 0) {
+            await syncPeriodsRef.current(
+              'SALES',
+              bundle.salesRows,
+              missingSales,
+              bundle.monthCover,
+              bundle.yearCover
+            );
+          } else if (missingExpenses.length > 0) {
+            await syncPeriodsRef.current(
+              'EXPENSE',
+              bundle.expenseRows,
+              missingExpenses,
+              bundle.monthCover,
+              bundle.yearCover
+            );
+          }
+        })
+        .catch(() => {
+          // ignore background reconciliation errors
+        });
+    },
+    [resolveRowPeriod]
+  );
+
   useEffect(() => {
     let active = true;
     setLoading(true);
+    reconciledClientRef.current = null;
+
+    if (isCloudSyncMode) {
+      const unsub = subscribeClientLedgerBundleCloud(
+        {
+          clientId: client.id,
+          assignedEmail: client.assignedEmail ?? user?.email ?? '',
+          isAdmin: isAdminMode || user?.role === 'admin',
+        },
+        (bundle) => {
+          if (!active) return;
+          salesRowsRef.current = bundle.salesRows;
+          expenseRowsRef.current = bundle.expenseRows;
+          monthCoverRef.current = bundle.monthCover;
+          yearCoverRef.current = bundle.yearCover;
+          lastCloudPrefsRef.current = {
+            monthCover: bundle.monthCover,
+            yearCover: bundle.yearCover,
+            accountTitlesJson: JSON.stringify(bundle.accountTitles),
+            customYearsJson: JSON.stringify(bundle.customYears),
+          };
+          setSalesRows(bundle.salesRows);
+          setExpenseRows(bundle.expenseRows);
+          setAccountTitles(bundle.accountTitles);
+          setMonthCover(bundle.monthCover);
+          setYearCover(bundle.yearCover);
+          setCustomYears(bundle.customYears);
+          setLoading(false);
+
+          if (reconciledClientRef.current !== client.id) {
+            reconciledClientRef.current = client.id;
+            reconcileVaultForBundle(client.id, bundle, () => active);
+          }
+        }
+      );
+      return () => {
+        active = false;
+        unsub();
+      };
+    }
+
     loadClientLedgerBundle(client.id)
       .then((bundle) => {
         if (!active) return;
@@ -205,56 +323,12 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         setAccountTitles(bundle.accountTitles);
         setMonthCover(bundle.monthCover);
         setYearCover(bundle.yearCover);
-        setCustomYears(safeLoadJson<string[]>(`${client.id}_custom_years_v1`, []));
+        setCustomYears(
+          bundle.customYears ?? safeLoadJson<string[]>(`${client.id}_custom_years_v1`, [])
+        );
         setEditingRow(null);
         setNeedsReviewOnly(false);
-
-        // Ensure any previously recorded Sales/Expenses periods missing a consolidated 2-sheet workbook sync to Admin Storage
-        if (bundle.salesRows.length > 0 || bundle.expenseRows.length > 0) {
-          void listVaultFiles(client.id)
-            .then(async (existingFiles) => {
-              if (!active) return;
-              const hasConsolidatedAutoFile = (month: string, year: string) => {
-                const taxPeriod = `${month}-${year}`;
-                return existingFiles.some(
-                  (f) =>
-                    f.storagePath.includes('/auto_') &&
-                    f.entryScope === 'SLP' &&
-                    f.taxPeriod === taxPeriod
-                );
-              };
-
-              const missingSales = bundle.salesRows.filter((r) => {
-                const p = resolveRowPeriod(r, bundle.monthCover, bundle.yearCover);
-                return !hasConsolidatedAutoFile(p.month, p.year);
-              });
-              const missingExpenses = bundle.expenseRows.filter((r) => {
-                const p = resolveRowPeriod(r, bundle.monthCover, bundle.yearCover);
-                return !hasConsolidatedAutoFile(p.month, p.year);
-              });
-
-              if (missingSales.length > 0) {
-                await syncPeriodsRef.current(
-                  'SALES',
-                  bundle.salesRows,
-                  missingSales,
-                  bundle.monthCover,
-                  bundle.yearCover
-                );
-              } else if (missingExpenses.length > 0) {
-                await syncPeriodsRef.current(
-                  'EXPENSE',
-                  bundle.expenseRows,
-                  missingExpenses,
-                  bundle.monthCover,
-                  bundle.yearCover
-                );
-              }
-            })
-            .catch(() => {
-              // ignore background reconciliation errors
-            });
-        }
+        reconcileVaultForBundle(client.id, bundle, () => active);
       })
       .catch((err) => {
         if (active) showToast(err instanceof Error ? err.message : 'Failed loading workspace.', 'error');
@@ -266,30 +340,72 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     return () => {
       active = false;
     };
-  }, [client.id, resolveRowPeriod, showToast]);
+  }, [
+    client.assignedEmail,
+    client.id,
+    isAdminMode,
+    isCloudSyncMode,
+    reconcileVaultForBundle,
+    showToast,
+    user?.email,
+    user?.role,
+  ]);
 
   useEffect(() => {
     if (loading) return;
     const keys = getClientStorageKeys(client.id);
     safeSaveJson(keys.MONTH_COVER, monthCover);
-  }, [client.id, monthCover, loading]);
+    if (isCloudSyncMode && lastCloudPrefsRef.current && lastCloudPrefsRef.current.monthCover !== monthCover) {
+      lastCloudPrefsRef.current.monthCover = monthCover;
+      void updateClientWorkspacePrefsCloud(client.id, { monthCover }).catch(() => undefined);
+    }
+  }, [client.id, isCloudSyncMode, monthCover, loading]);
 
   useEffect(() => {
     if (loading) return;
     const keys = getClientStorageKeys(client.id);
     safeSaveJson(keys.YEAR_COVER, yearCover);
-  }, [client.id, yearCover, loading]);
+    if (isCloudSyncMode && lastCloudPrefsRef.current && lastCloudPrefsRef.current.yearCover !== yearCover) {
+      lastCloudPrefsRef.current.yearCover = yearCover;
+      void updateClientWorkspacePrefsCloud(client.id, { yearCover }).catch(() => undefined);
+    }
+  }, [client.id, isCloudSyncMode, yearCover, loading]);
 
   useEffect(() => {
     if (loading) return;
     const keys = getClientStorageKeys(client.id);
     safeSaveJson(keys.ACCOUNT_TITLES, accountTitles);
-  }, [client.id, accountTitles, loading]);
+    const json = JSON.stringify(accountTitles);
+    if (isCloudSyncMode && lastCloudPrefsRef.current && lastCloudPrefsRef.current.accountTitlesJson !== json) {
+      lastCloudPrefsRef.current.accountTitlesJson = json;
+      void updateClientWorkspacePrefsCloud(client.id, { accountTitles }).catch(() => undefined);
+    }
+  }, [client.id, isCloudSyncMode, accountTitles, loading]);
 
   useEffect(() => {
     if (loading) return;
     safeSaveJson(`${client.id}_custom_years_v1`, customYears);
-  }, [client.id, customYears, loading]);
+    const json = JSON.stringify(customYears);
+    if (isCloudSyncMode && lastCloudPrefsRef.current && lastCloudPrefsRef.current.customYearsJson !== json) {
+      lastCloudPrefsRef.current.customYearsJson = json;
+      void updateClientWorkspacePrefsCloud(client.id, { customYears }).catch(() => undefined);
+    }
+  }, [client.id, isCloudSyncMode, customYears, loading]);
+
+  const handleConnectCloudSync = async () => {
+    setCloudConnecting(true);
+    try {
+      await signInWithGoogle();
+      showToast('Cloud Sync connected via Google.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to connect Google Cloud Sync.';
+      if (!msg.includes('popup-closed-by-user')) {
+        showToast(msg, 'error');
+      }
+    } finally {
+      setCloudConnecting(false);
+    }
+  };
 
   const taxMode: LedgerMode = ledgerTab === 'SALES' ? 'SALES' : 'PURCHASES';
 
@@ -309,12 +425,12 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         expenseRowsRef.current = next;
         setExpenseRows(next);
       }
-      if (!isSupabaseMode) {
+      if (!isSupabaseMode && !isCloudSyncMode) {
         void saveClientLedgerRows({ clientId: client.id, entryKind: targetKind, rows: next });
       }
       return next;
     },
-    [client.id, isSupabaseMode]
+    [client.id, isCloudSyncMode, isSupabaseMode]
   );
 
   const setActiveTabRows = useCallback(
@@ -373,6 +489,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         entryKind: ledgerTab,
         rows: tagged,
         userId: user?.id,
+        assignedEmail: client.assignedEmail,
       });
 
       if (replaceRowId) {
@@ -448,7 +565,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       const targetRow = (
         ledgerTab === 'SALES' ? salesRowsRef.current : expenseRowsRef.current
       ).find((r) => r.id === id);
-      await deleteLedgerRowRemote(id);
+      await deleteLedgerRowRemote(id, client.id);
       const nextRows = setActiveTabRows((prev) => prev.filter((r) => r.id !== id));
       if (editingRow?.id === id) setEditingRow(null);
       if (targetRow) {
@@ -468,6 +585,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         entryKind: ledgerTab,
         rows: [fixed],
         userId: user?.id,
+        assignedEmail: client.assignedEmail,
       });
       const nextRows = setActiveTabRows((prev) => prev.map((r) => (r.id === row.id ? fixed : r)));
       await syncPeriodsToAdminVault(ledgerTab, nextRows, [fixed]);
@@ -487,6 +605,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         entryKind: ledgerTab,
         rows: [updated],
         userId: user?.id,
+        assignedEmail: client.assignedEmail,
       });
       const nextRows = setActiveTabRows((prev) => prev.map((r) => (r.id === row.id ? updated : r)));
       await syncPeriodsToAdminVault(ledgerTab, nextRows, [updated]);
@@ -501,7 +620,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       const targetRow = (
         ledgerTab === 'SALES' ? salesRowsRef.current : expenseRowsRef.current
       ).find((r) => r.id === rowId);
-      await updateLedgerAuditStatus(rowId, status);
+      await updateLedgerAuditStatus(rowId, status, '', client.id);
       const nextRows = setActiveTabRows((prev) =>
         prev.map((r) =>
           r.id === rowId ? { ...r, auditStatus: status, updatedAt: new Date().toISOString() } : r
@@ -541,6 +660,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         entryKind: targetKind,
         rows: result.rows.map((r) => ({ ...r, entryKind: targetKind })),
         userId: user?.id,
+        assignedEmail: client.assignedEmail,
       });
 
       const nextRows = applyModeRowsUpdate(targetKind, (prev) => [...persisted, ...prev]);
@@ -656,28 +776,26 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-[#DCEBFB] via-[#EEF5FC] to-[#F8FBFF] text-slate-900 flex flex-col lg:flex-row">
-      {/* Minimalist Frosted Sidebar */}
-      <aside className="w-full lg:w-64 lg:shrink-0 border-b lg:border-b-0 lg:border-r border-white/90 bg-white/75 backdrop-blur-2xl text-slate-800 flex flex-col">
+      {/* Desktop Frosted Sidebar */}
+      <aside className="hidden lg:flex w-64 shrink-0 border-r border-white/90 bg-white/75 backdrop-blur-2xl text-slate-800 flex-col">
         <div className="px-5 py-4 border-b border-slate-200/70">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs">
-                <img
-                  src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
-                  alt="NPB CPA"
-                  referrerPolicy="no-referrer"
-                  className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
-                />
-              </div>
-              <div className="min-w-0 flex-1">
-                <span className="block font-display text-sm font-extrabold tracking-tight leading-normal text-slate-900 truncate">
-                  NPB TAX LEDGER
-                </span>
-                <span className="block text-[11px] font-medium leading-normal text-[#0B4DA2]">
-                  {client.taxClassification === 'VAT' ? 'VAT (12%) · ' : 'Non-VAT · '}
-                  {isAdminMode ? 'Audit' : 'Client'}
-                </span>
-              </div>
+          <div className="flex items-center gap-3">
+            <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs">
+              <img
+                src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
+                alt="NPB CPA"
+                referrerPolicy="no-referrer"
+                className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
+              />
+            </div>
+            <div className="min-w-0 flex-1 text-left">
+              <span className="block font-display text-sm font-extrabold tracking-tight leading-snug text-slate-900 truncate">
+                NPB TAX LEDGER
+              </span>
+              <span className="block text-[11px] font-medium leading-normal text-[#0B4DA2]">
+                {client.taxClassification === 'VAT' ? 'VAT (12%) · ' : 'Non-VAT · '}
+                {isAdminMode ? 'Audit' : 'Client'}
+              </span>
             </div>
           </div>
 
@@ -686,7 +804,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
               <Building2 className="h-3 w-3 shrink-0" />
               <span>{isAdminMode ? 'Admin Audit View' : 'Assigned Directory'}</span>
             </div>
-            <div className="mt-1 font-display text-xs font-bold leading-normal text-slate-900 break-words">
+            <div className="mt-1 font-display text-xs font-bold leading-snug text-slate-900 break-words">
               {client.companyName}
             </div>
             <div className="mt-0.5 font-mono text-[11px] leading-normal text-slate-500 break-words">
@@ -698,15 +816,15 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
             <button
               type="button"
               onClick={onBackToAdmin}
-              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-3 py-2 text-xs font-semibold leading-normal text-slate-700 hover:bg-white hover:text-[#0B4DA2] transition-colors cursor-pointer"
+              className="mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-3 text-xs font-semibold leading-normal text-slate-700 hover:bg-white hover:text-[#0B4DA2] transition-colors cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-              <span>Back to Admin Directory</span>
+              <span className="whitespace-nowrap">Back to Admin Directory</span>
             </button>
           )}
         </div>
 
-        <nav className="flex lg:flex-col gap-1 overflow-x-auto p-3 flex-1">
+        <nav className="flex flex-col gap-1 p-3 flex-1">
           {navItems.map((item) => {
             const active = section === item.id;
             return (
@@ -714,7 +832,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
-                className={`flex items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`flex items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold leading-normal transition-colors whitespace-nowrap cursor-pointer ${
                   active
                     ? 'bg-[#E7F0FC] text-[#0B4DA2]'
                     : 'text-slate-600 hover:bg-white/80 hover:text-slate-900'
@@ -726,7 +844,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                 </span>
                 {item.badge !== undefined && (
                   <span
-                    className={`inline-flex items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[10px] leading-normal ${
+                    className={`inline-flex items-center justify-center rounded-md px-1.5 py-0.5 tabular-nums-mono text-[10px] font-bold leading-normal ${
                       active ? 'bg-white text-[#0B4DA2]' : 'bg-slate-100 text-slate-500'
                     }`}
                   >
@@ -738,83 +856,122 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           })}
         </nav>
 
-        <div className="hidden lg:block border-t border-slate-200/70 p-4 space-y-2.5">
+        <div className="border-t border-slate-200/70 p-4 space-y-2.5">
           <div className="min-w-0 text-[11px] leading-normal text-slate-500">
             <div className="font-semibold text-slate-800 truncate leading-normal" title={user?.email}>
               {user?.email}
             </div>
-            <div className="uppercase tracking-wider text-[10px] font-medium leading-normal text-[#0B4DA2]">
-              Role: {user?.role}
+            <div className="mt-0.5 inline-flex items-center gap-1 uppercase tracking-wider text-[10px] font-medium leading-normal text-[#0B4DA2]">
+              {isCloudSyncMode ? (
+                <>
+                  <Cloud className="h-3 w-3 shrink-0" />
+                  <span>{user?.role} · Cloud Sync</span>
+                </>
+              ) : (
+                <span>Role: {user?.role}</span>
+              )}
             </div>
           </div>
-          {!isAdminMode && user && (
+          {!isCloudSyncMode && !isSupabaseMode && isFirebaseConfigured && !isAdminMode && (
+            <button
+              type="button"
+              disabled={cloudConnecting}
+              onClick={() => void handleConnectCloudSync()}
+              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-3 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {cloudConnecting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="whitespace-nowrap">
+                {cloudConnecting ? 'Connecting...' : 'Connect Cloud Sync'}
+              </span>
+            </button>
+          )}
+          {!isAdminMode && user && !isCloudSyncMode && (
             <button
               type="button"
               onClick={() => setShowChangePassword(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 py-2 text-xs font-medium leading-normal text-slate-700 hover:bg-white hover:text-[#0B4DA2] transition-colors cursor-pointer"
+              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-white hover:text-[#0B4DA2] transition-colors cursor-pointer"
             >
               <KeyRound className="h-3.5 w-3.5 shrink-0" />
-              <span>Change Password</span>
+              <span className="whitespace-nowrap">Change Password</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => void signOut()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 py-2 text-xs font-medium leading-normal text-slate-700 hover:bg-white hover:text-slate-900 transition-colors cursor-pointer"
+            className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-white hover:text-slate-900 transition-colors cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5 shrink-0" />
-            <span>Sign Out</span>
+            <span className="whitespace-nowrap">Sign Out</span>
           </button>
         </div>
       </aside>
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Frosted Top Action Bar */}
-        <header className="sticky top-0 z-30 border-b border-white/90 bg-white/70 backdrop-blur-2xl px-4 py-3.5 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <h1 className="font-display text-base font-bold leading-snug text-slate-900">
-                {section === 'LEDGER' && 'BIR Sales & Expenses Ledger'}
-                {section === 'ANALYTICS' && 'Monthly Tax & Cashflow Analytics'}
-              </h1>
+        {/* Compact Sticky Frosted Top Bar */}
+        <header className="sticky top-0 z-30 border-b border-white/90 bg-white/80 backdrop-blur-2xl px-4 py-3 sm:px-6 sm:py-3.5">
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              {isAdminMode && onBackToAdmin ? (
+                <button
+                  type="button"
+                  onClick={onBackToAdmin}
+                  aria-label="Back to Admin Directory"
+                  title="Back to Admin Directory"
+                  className="lg:hidden inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:text-[#0B4DA2] cursor-pointer"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+              ) : (
+                <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs lg:hidden">
+                  <img
+                    src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
+                    alt="NPB CPA"
+                    referrerPolicy="no-referrer"
+                    className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
+                  />
+                </div>
+              )}
+
+              <div className="min-w-0 flex-1">
+                <h1 className="hidden lg:block font-display text-base font-bold leading-snug text-slate-900 truncate">
+                  {section === 'LEDGER' && 'BIR Sales & Expenses Ledger'}
+                  {section === 'ANALYTICS' && 'Monthly Tax & Cashflow Analytics'}
+                </h1>
+                <div className="lg:hidden min-w-0">
+                  <div className="font-display text-sm font-bold leading-snug text-slate-900 truncate">
+                    {client.companyName}
+                  </div>
+                  <div className="text-[11px] font-medium leading-normal text-[#0B4DA2] truncate">
+                    {client.taxClassification === 'VAT' ? 'VAT (12%)' : 'Non-VAT'}
+                    {client.tin ? ` · ${client.tin}` : ''}
+                    {' · '}
+                    {section === 'LEDGER' ? 'Ledger' : 'Analytics'}
+                  </div>
+                </div>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <PWAInstallButton />
               <button
                 type="button"
                 onClick={() => setExportModalFormat('XLSX')}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181B] px-4 py-2 text-xs font-semibold leading-normal text-white shadow-2xs hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-3 sm:px-4 text-xs font-semibold leading-normal text-white shadow-2xs hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
-                <span>Export Month (.xlsx)</span>
-              </button>
-              {!isAdminMode && user && (
-                <button
-                  type="button"
-                  onClick={() => setShowChangePassword(true)}
-                  aria-label="Change Password"
-                  title="Change Password"
-                  className="lg:hidden inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs font-semibold leading-normal text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <KeyRound className="h-3.5 w-3.5 shrink-0" />
-                  <span>Password</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void signOut()}
-                className="lg:hidden inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs font-semibold leading-normal text-slate-700 whitespace-nowrap shrink-0"
-              >
-                <LogOut className="h-3.5 w-3.5 shrink-0" />
-                <span>Sign Out</span>
+                <span className="sm:hidden">Export</span>
+                <span className="hidden sm:inline">Export Month (.xlsx)</span>
               </button>
             </div>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 space-y-5 max-w-[1440px] w-full mx-auto min-w-0">
+        <main className="flex-1 p-4 pb-24 sm:p-6 lg:pb-6 space-y-4 sm:space-y-5 max-w-[1440px] w-full mx-auto min-w-0">
           {isAdminMode && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-md px-4 py-2.5 text-xs leading-normal text-slate-800">
               <div className="flex items-start sm:items-center gap-2 font-medium min-w-0">
@@ -835,49 +992,49 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           ) : (
             <>
               {section === 'LEDGER' && (
-                <div className="space-y-5">
+                <div className="space-y-4 sm:space-y-5">
                   {/* Live BIR Summary Cards (Sales, Purchases, Net VAT Payable, EWT) */}
-                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-                    <div className="min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+                  <div className="grid grid-cols-2 gap-3 xl:grid-cols-4 sm:gap-3.5">
+                    <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 truncate">
-                          Total Sales ({monthCover})
+                        <span className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500 truncate">
+                          Sales ({monthCover})
                         </span>
-                        <span className="text-[11px] tabular-nums-mono leading-normal text-[#0B4DA2] whitespace-nowrap shrink-0">
+                        <span className="text-[11px] tabular-nums-mono leading-snug text-[#0B4DA2] whitespace-nowrap shrink-0">
                           {monthlySalesRows.length} rows
                         </span>
                       </div>
-                      <div className="mt-1.5 tabular-nums-mono text-xl font-bold leading-normal text-slate-900 break-words">
+                      <div className="mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight text-slate-900 break-words">
                         ₱{formatAccounting(salesSummary.total) === '-' ? '0.00' : formatAccounting(salesSummary.total)}
                       </div>
-                      <div className="mt-1 text-[11px] leading-normal text-slate-500 tabular-nums-mono break-words">
+                      <div className="mt-1.5 text-[11px] leading-snug text-slate-500 tabular-nums-mono break-words">
                         Output VAT: ₱{formatAccounting(salesSummary.vat) === '-' ? '0.00' : formatAccounting(salesSummary.vat)}
                       </div>
                     </div>
 
-                    <div className="min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+                    <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 truncate">
-                          Total Expenses ({monthCover})
+                        <span className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500 truncate">
+                          Expenses ({monthCover})
                         </span>
-                        <span className="text-[11px] tabular-nums-mono leading-normal text-slate-500 whitespace-nowrap shrink-0">
+                        <span className="text-[11px] tabular-nums-mono leading-snug text-slate-500 whitespace-nowrap shrink-0">
                           {monthlyExpenseRows.length} rows
                         </span>
                       </div>
-                      <div className="mt-1.5 tabular-nums-mono text-xl font-bold leading-normal text-slate-900 break-words">
+                      <div className="mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight text-slate-900 break-words">
                         ₱{formatAccounting(expensesSummary.total) === '-' ? '0.00' : formatAccounting(expensesSummary.total)}
                       </div>
-                      <div className="mt-1 text-[11px] leading-normal text-slate-500 tabular-nums-mono break-words">
+                      <div className="mt-1.5 text-[11px] leading-snug text-slate-500 tabular-nums-mono break-words">
                         Input VAT: ₱{formatAccounting(expensesSummary.vat) === '-' ? '0.00' : formatAccounting(expensesSummary.vat)}
                       </div>
                     </div>
 
-                    <div className="min-w-0 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.12)]">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide leading-normal text-[#0B4DA2]">
-                        Net VAT Payable (Out - In)
+                    <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.12)]">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-[#0B4DA2]">
+                        Net VAT (Out - In)
                       </div>
                       <div
-                        className={`mt-1.5 tabular-nums-mono text-xl font-bold leading-normal break-words ${
+                        className={`mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight break-words ${
                           netVatPayable < 0 ? 'text-emerald-700' : 'text-[#0B4DA2]'
                         }`}
                       >
@@ -886,20 +1043,20 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                           ? '0.00'
                           : formatAccounting(Math.abs(netVatPayable))}
                       </div>
-                      <div className="mt-1 text-[11px] leading-normal text-slate-600">
+                      <div className="mt-1.5 text-[11px] leading-snug text-slate-600">
                         {client.taxClassification === 'NON_VAT'
-                          ? 'Non-VAT Taxpayer (Percentage Tax Basis)'
+                          ? 'Non-VAT Taxpayer'
                           : netVatPayable < 0
-                          ? 'Excess Input VAT Credit Carryover'
-                          : 'Due for BIR Form 2550M / 2550Q'}
+                          ? 'Excess Input VAT Credit'
+                          : 'BIR Form 2550M / 2550Q'}
                       </div>
                     </div>
 
-                    <div className="min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500">
-                        Withholding Taxes (EWT)
+                    <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500">
+                        Withholding (EWT)
                       </div>
-                      <div className="mt-1.5 tabular-nums-mono text-xl font-bold leading-normal text-slate-900 break-words">
+                      <div className="mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight text-slate-900 break-words">
                         ₱
                         {formatAccounting(
                           round2(salesSummary.totalWithholding + expensesSummary.totalWithholding)
@@ -909,15 +1066,15 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                               round2(salesSummary.totalWithholding + expensesSummary.totalWithholding)
                             )}
                       </div>
-                      <div className="mt-1 text-[11px] leading-normal text-slate-500 tabular-nums-mono break-words">
+                      <div className="mt-1.5 text-[11px] leading-snug text-slate-500 tabular-nums-mono break-words">
                         Sales CWT: ₱{formatAccounting(salesSummary.totalWithholding) === '-' ? '0.00' : formatAccounting(salesSummary.totalWithholding)}
                       </div>
                     </div>
                   </div>
 
                   {/* Toolbar: Sales / Expenses Toggle */}
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="inline-flex rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-1 shadow-2xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-1 shadow-2xs">
                       {(
                         [
                           { id: 'SALES', label: `SALES (${monthlySalesRows.length})` },
@@ -932,7 +1089,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                             setEditingRow(null);
                             setNeedsReviewOnly(false);
                           }}
-                          className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          className={`inline-flex h-10 sm:h-8 items-center justify-center rounded-xl px-4 text-xs font-semibold leading-normal transition-colors whitespace-nowrap cursor-pointer ${
                             ledgerTab === tab.id
                               ? 'bg-[#0B4DA2] text-white shadow-xs'
                               : 'text-slate-600 hover:text-slate-900'
@@ -943,7 +1100,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                       ))}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center justify-end gap-2">
                       <input
                         ref={csvInputRef}
                         type="file"
@@ -955,10 +1112,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setConfirmAction('CLEAR_LEDGER')}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white/85 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          className="inline-flex h-10 sm:h-9 w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white/85 px-3.5 text-xs font-semibold leading-normal text-rose-700 hover:bg-rose-50 whitespace-nowrap cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Clear Period
+                          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                          <span>Clear Period</span>
                         </button>
                       )}
                     </div>
@@ -1080,6 +1237,168 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         </main>
       </div>
 
+      {/* Fixed Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Workspace mobile navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-xl px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            onClick={() => setSection('LEDGER')}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight transition-colors cursor-pointer ${
+              section === 'LEDGER'
+                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <BookOpen className="h-4 w-4 shrink-0" />
+            <span className="whitespace-nowrap">Ledger</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSection('ANALYTICS')}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight transition-colors cursor-pointer ${
+              section === 'ANALYTICS'
+                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <BarChart3 className="h-4 w-4 shrink-0" />
+            <span className="whitespace-nowrap">Analytics</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExportModalFormat('XLSX')}
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#0B4DA2]" />
+            <span className="whitespace-nowrap">Export</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileAccountOpen(true)}
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight text-slate-600 hover:bg-slate-50 cursor-pointer"
+          >
+            {isCloudSyncMode ? (
+              <Cloud className="h-4 w-4 shrink-0 text-[#0B4DA2]" />
+            ) : (
+              <UserCircle2 className="h-4 w-4 shrink-0" />
+            )}
+            <span className="whitespace-nowrap">Account</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Mobile Account, Cloud Sync & Directory Sheet */}
+      {mobileAccountOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-3 sm:items-center backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileAccountOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-[24px] border-2 border-white bg-white p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 pb-3">
+              <div className="min-w-0 flex-1">
+                <div className="font-display text-sm font-bold leading-snug text-slate-900 break-words">
+                  {client.companyName}
+                </div>
+                <div className="mt-0.5 font-mono text-[11px] leading-normal text-slate-500">
+                  TIN: {client.tin || 'Unset'} {client.rdoCode ? `· RDO ${client.rdoCode}` : ''}
+                </div>
+                <div className="mt-1.5 text-xs leading-normal text-slate-600 break-all">
+                  {user?.email}
+                </div>
+                <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B4DA2]">
+                  {isCloudSyncMode ? (
+                    <>
+                      <Cloud className="h-3.5 w-3.5 shrink-0" />
+                      <span>{user?.role} · Cloud Sync</span>
+                    </>
+                  ) : (
+                    <span>Role: {user?.role}</span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileAccountOpen(false)}
+                aria-label="Close account menu"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {isAdminMode && onBackToAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileAccountOpen(false);
+                    onBackToAdmin();
+                  }}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                >
+                  <ArrowLeft className="h-4 w-4 shrink-0" />
+                  <span>Back to Admin Directory</span>
+                </button>
+              )}
+
+              {!isCloudSyncMode && !isSupabaseMode && isFirebaseConfigured && !isAdminMode && (
+                <button
+                  type="button"
+                  disabled={cloudConnecting}
+                  onClick={() => {
+                    setMobileAccountOpen(false);
+                    void handleConnectCloudSync();
+                  }}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-4 text-xs font-semibold text-[#0B4DA2] hover:bg-[#DCEBFB] cursor-pointer disabled:opacity-60"
+                >
+                  {cloudConnecting ? (
+                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  ) : (
+                    <Cloud className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{cloudConnecting ? 'Connecting...' : 'Connect Cloud Sync (Google)'}</span>
+                </button>
+              )}
+
+              {!isAdminMode && user && !isCloudSyncMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileAccountOpen(false);
+                    setShowChangePassword(true);
+                  }}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <KeyRound className="h-4 w-4 shrink-0" />
+                  <span>Change Password</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileAccountOpen(false);
+                  void signOut();
+                }}
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-4 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+              >
+                <LogOut className="h-4 w-4 shrink-0" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Export Month Modal */}
       <ExportMonthModal
         isOpen={exportModalFormat !== null}
@@ -1100,24 +1419,24 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       {confirmAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
           <div className="w-full max-w-sm rounded-2xl border-2 border-white bg-white p-5 shadow-2xl">
-            <h3 className="font-display text-sm font-bold text-slate-900">
+            <h3 className="font-display text-sm font-bold leading-snug text-slate-900">
               Clear {ledgerTab === 'EXPENSE' ? 'EXPENSES' : 'SALES'} rows for {monthCover}?
             </h3>
-            <p className="mt-1.5 text-xs text-slate-600">
+            <p className="mt-1.5 text-xs leading-normal text-slate-600">
               Removes {currentRows.length} entries from {monthCover}. Other periods remain untouched.
             </p>
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="mt-4 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setConfirmAction(null)}
-                className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => void handleConfirmModalAction()}
-                className="rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer bg-rose-600 hover:bg-rose-700"
+                className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl px-3.5 text-xs font-semibold text-white cursor-pointer bg-rose-600 hover:bg-rose-700"
               >
                 Clear Rows
               </button>
@@ -1126,7 +1445,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         </div>
       )}
 
-      {!isAdminMode && user && (
+      {!isAdminMode && user && !isCloudSyncMode && (
         <ChangePasswordModal
           isOpen={showChangePassword}
           userId={user.id}
@@ -1138,7 +1457,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
 
       {/* Toast */}
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-xl border border-slate-800 bg-[#18181B] px-4 py-2.5 text-xs font-medium leading-normal text-white shadow-xl">
+        <div className="fixed bottom-20 lg:bottom-4 right-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-xl border border-slate-800 bg-[#18181B] px-4 py-2.5 text-xs font-medium leading-normal text-white shadow-xl">
           {toast.type === 'error' ? (
             <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
           ) : (

@@ -1,0 +1,596 @@
+{
+  "entities": {
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Explicit administrator privilege grant keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Lowercase verified email of the administrator."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdBy", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Portal user profile storing verified role and assigned client directory.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "client"]
+        },
+        "clientDirectoryId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "fullName", "role", "clientDirectoryId", "createdAt", "updatedAt"]
+    },
+    "ClientInvite": {
+      "title": "ClientInvite",
+      "description": "Admin-issued mapping binding a client Google email to a specific client directory.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "clientDirectoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "clientDirectoryId", "companyName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ClientDirectory": {
+      "title": "ClientDirectory",
+      "description": "Isolated taxpayer directory metadata and workspace preferences.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "tradeName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "tin": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "rdoCode": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "taxClassification": {
+          "type": "string",
+          "enum": ["VAT", "NON_VAT"]
+        },
+        "storageQuotaBytes": {
+          "type": "integer"
+        },
+        "assignedEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "accountTitles": {
+          "type": "array",
+          "description": "Bounded list of up to 200 custom account titles."
+        },
+        "monthCover": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "yearCover": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "customYears": {
+          "type": "array",
+          "description": "Bounded list of up to 30 custom filing years."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "slug",
+        "companyName",
+        "tradeName",
+        "tin",
+        "rdoCode",
+        "taxClassification",
+        "storageQuotaBytes",
+        "assignedEmail",
+        "accountTitles",
+        "monthCover",
+        "yearCover",
+        "customYears",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Philippine BIR Sales, Purchases, or Expense ledger transaction row.",
+      "type": "object",
+      "properties": {
+        "clientDirectoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assignedEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "splitGroupId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "entryKind": {
+          "type": "string",
+          "enum": ["SALES", "PURCHASES", "EXPENSE"]
+        },
+        "auditStatus": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "FLAGGED"]
+        },
+        "auditNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "month": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "branchTradeName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "payor": {
+          "type": "string",
+          "maxLength": 250
+        },
+        "tin": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "address2": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "category": {
+          "type": "string",
+          "enum": ["N/A", "GOODS", "SERVICES", "RENTAL"]
+        },
+        "privateOrGovt": {
+          "type": "string",
+          "enum": ["PRIVATE", "GOVT"]
+        },
+        "payeeClassification": {
+          "type": "string",
+          "enum": ["N/A", "INDIVIDUAL", "CORP"]
+        },
+        "supportingDocs": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "referenceNo": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "particular": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "accountTitle": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "withholdingAgent": {
+          "type": "string",
+          "enum": ["YES", "NO"]
+        },
+        "nonVatExempt": { "type": "number" },
+        "grossOfVat": { "type": "number" },
+        "netOfVat": { "type": "number" },
+        "vat": { "type": "number" },
+        "total": { "type": "number" },
+        "wtGoods1": { "type": "number" },
+        "wtServices2": { "type": "number" },
+        "wtRental5": { "type": "number" },
+        "wtVat5": { "type": "number" },
+        "actual": { "type": "number" },
+        "remarks": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "applyGovtVat5": { "type": "boolean" },
+        "manualOverride": { "type": "boolean" },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "clientDirectoryId",
+        "assignedEmail",
+        "entryKind",
+        "auditStatus",
+        "auditNote",
+        "date",
+        "month",
+        "branchTradeName",
+        "payor",
+        "tin",
+        "address",
+        "address2",
+        "category",
+        "privateOrGovt",
+        "payeeClassification",
+        "supportingDocs",
+        "referenceNo",
+        "particular",
+        "accountTitle",
+        "withholdingAgent",
+        "nonVatExempt",
+        "grossOfVat",
+        "netOfVat",
+        "vat",
+        "total",
+        "wtGoods1",
+        "wtServices2",
+        "wtRental5",
+        "wtVat5",
+        "actual",
+        "remarks",
+        "applyGovtVat5",
+        "manualOverride",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TinRecord": {
+      "title": "TinRecord",
+      "description": "Counterparty TIN master record for RELIEF-style autofill within a client directory.",
+      "type": "object",
+      "properties": {
+        "clientDirectoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assignedEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "tin": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "digits": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[0-9]+$"
+        },
+        "payor": {
+          "type": "string",
+          "maxLength": 250
+        },
+        "branchTradeName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "address2": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "defaultPrivateOrGovt": {
+          "type": "string",
+          "enum": ["PRIVATE", "GOVT"]
+        },
+        "defaultCategory": {
+          "type": "string",
+          "enum": ["N/A", "GOODS", "SERVICES", "RENTAL"]
+        },
+        "defaultTaxStatus": {
+          "type": "string",
+          "enum": ["VATABLE", "NON_VAT"]
+        },
+        "defaultPayeeClassification": {
+          "type": "string",
+          "enum": ["N/A", "INDIVIDUAL", "CORP"]
+        },
+        "defaultAccountTitle": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "defaultWithholdingAgent": {
+          "type": "string",
+          "enum": ["YES", "NO"]
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "clientDirectoryId",
+        "assignedEmail",
+        "tin",
+        "digits",
+        "payor",
+        "branchTradeName",
+        "address",
+        "address2",
+        "defaultPrivateOrGovt",
+        "defaultCategory",
+        "defaultTaxStatus",
+        "defaultPayeeClassification",
+        "defaultAccountTitle",
+        "defaultWithholdingAgent",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VaultFile": {
+      "title": "VaultFile",
+      "description": "Metadata index for consolidated .xlsx workbooks per client period.",
+      "type": "object",
+      "properties": {
+        "clientDirectoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assignedEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "storagePath": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "bucketName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "taxYear": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "taxPeriod": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "entryScope": {
+          "type": "string",
+          "enum": ["GENERAL", "SALES", "PURCHASES", "EXPENSE", "SLP"]
+        },
+        "sheetName": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "previewHeaders": {
+          "type": "array",
+          "description": "Up to 100 column header labels."
+        },
+        "previewRowMaps": {
+          "type": "array",
+          "description": "Up to 25 preview row objects containing a cells array."
+        },
+        "uploadedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "uploadedByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "clientDirectoryId",
+        "assignedEmail",
+        "fileName",
+        "storagePath",
+        "bucketName",
+        "sizeBytes",
+        "taxYear",
+        "taxPeriod",
+        "entryScope",
+        "sheetName",
+        "previewHeaders",
+        "previewRowMaps",
+        "uploadedBy",
+        "uploadedByEmail",
+        "notes",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Administrator privilege grants verified by UID."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing role and assigned clientDirectoryId."
+    },
+    "/clientInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/ClientInvite" },
+      "description": "Email-to-clientDirectoryId invitations managed by Admins."
+    },
+    "/clientDirectories/{clientId}": {
+      "schema": { "$ref": "#/entities/ClientDirectory" },
+      "description": "Taxpayer client directories with workspace configuration."
+    },
+    "/clientDirectories/{clientId}/ledgerEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Sales, Purchases, and Expense ledger transactions scoped to a client directory."
+    },
+    "/clientDirectories/{clientId}/tinDirectory/{tinId}": {
+      "schema": { "$ref": "#/entities/TinRecord" },
+      "description": "Counterparty TIN master records scoped to a client directory."
+    },
+    "/clientDirectories/{clientId}/vaultFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/VaultFile" },
+      "description": "Consolidated .xlsx workbook metadata scoped to a client directory."
+    }
+  }
+}

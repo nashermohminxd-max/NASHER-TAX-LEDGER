@@ -8,6 +8,24 @@ import {
   recordRateLimitFailure,
 } from '@/lib/rateLimit';
 import { createEphemeralSignUpClient, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { auth as firebaseAuth, isFirebaseConfigured } from '@/lib/firebase';
+import {
+  assignClientEmailCloud,
+  clearLedgerRowsPeriodCloud,
+  createClientDirectoryCloud,
+  deleteClientDirectoryCloud,
+  deleteLedgerRowCloud,
+  deleteVaultFileCloud,
+  fetchFirebaseUserProfileById,
+  getClientDirectoryByIdCloud,
+  listClientDirectoriesCloud,
+  listVaultFilesCloud,
+  loadClientLedgerBundleCloud,
+  sanitizeDocId,
+  updateLedgerAuditStatusCloud,
+  upsertLedgerRowsCloud,
+  upsertVaultFileCloud,
+} from '@/lib/firebaseStore';
 import {
   assignCredentialsSchema,
   changePasswordSchema,
@@ -267,94 +285,12 @@ function ensurePreviewDirectoriesBootstrapped(): {
   metaMap: Record<string, DirectoryMetaExtension>;
 } {
   const registry = initializeClientRegistry();
-  let clients = [...registry.clients];
   const metaMap = safeLoadJson<Record<string, DirectoryMetaExtension>>(
     PORTAL_KEYS.DIRECTORIES_META,
     {}
   );
 
-  // Enrich default client with Philippine company metadata if empty
-  const defaultClient = clients.find((c) => c.id === 'client-default');
-  if (defaultClient && !defaultClient.tin) {
-    defaultClient.name =
-      defaultClient.name === 'MAIN CLIENT' ? 'NASHER TRADING CORPORATION' : defaultClient.name;
-    defaultClient.tin = '008-412-650-000';
-    defaultClient.rdo = '044';
-    safeSaveJson(REGISTRY_KEYS.CLIENTS, clients);
-  }
-
-  if (defaultClient && !metaMap[defaultClient.id]) {
-    metaMap[defaultClient.id] = {
-      tradeName: 'NASHER TRADING MAIN BRANCH',
-      taxClassification: 'VAT',
-      storageQuotaBytes: DEFAULT_QUOTA_BYTES,
-    };
-  }
-
-  // Seed a secondary client directory in preview mode if only 1 exists
-  if (clients.length === 1 && !metaMap['client-northstar-opc']) {
-    const now = new Date().toISOString();
-    const second: ClientProfile = {
-      id: 'client-northstar-opc',
-      slug: 'northstar-logistics-opc',
-      name: 'NORTHSTAR LOGISTICS OPC',
-      tin: '009-781-334-000',
-      rdo: '039',
-      createdAt: now,
-      updatedAt: now,
-    };
-    seedEmptyClientWorkspace(second.id, { includeSampleRows: false });
-    clients = [...clients, second];
-    safeSaveJson(REGISTRY_KEYS.CLIENTS, clients);
-    metaMap[second.id] = {
-      tradeName: 'NORTHSTAR FREIGHT & HAULING',
-      taxClassification: 'NON_VAT',
-      storageQuotaBytes: DEFAULT_QUOTA_BYTES,
-    };
-  }
-
-  safeSaveJson(PORTAL_KEYS.DIRECTORIES_META, metaMap);
-
-  // Seed sample vault workbook entry for immediate preview inspection if vault is empty
-  const existingVault = safeLoadJson<VaultXlsxFile[] | null>(PORTAL_KEYS.VAULT_FILES, null);
-  if (!existingVault) {
-    const now = new Date().toISOString();
-    const demoSample: VaultXlsxFile = {
-      id: 'vault-demo-2026-q1',
-      clientDirectoryId: defaultClient?.id ?? clients[0].id,
-      fileName: 'SLP_SLSP_CONSOLIDATED_2026_Q1.xlsx',
-      storagePath: `${defaultClient?.id ?? clients[0].id}/2026/2026-Q1/SLP_SLSP_CONSOLIDATED_2026_Q1.xlsx`,
-      bucketName: 'ledger-vault',
-      sizeBytes: 248_640,
-      taxYear: '2026',
-      taxPeriod: '2026-Q1',
-      entryScope: 'SLP',
-      sheetName: 'SALES_AND_PURCHASES',
-      previewHeaders: [
-        'DATE',
-        'MONTH',
-        'TAXPAYER / SUPPLIER',
-        'TIN',
-        'CATEGORY',
-        'GROSS AMOUNT',
-        'NET OF VAT',
-        '12% VAT',
-      ],
-      previewRows: [
-        ['1/15/2026', 'JANUARY', 'METRO MANILA HARDWARE CORP.', '000-412-890-000', 'GOODS', '56,000.00', '50,000.00', '6,000.00'],
-        ['1/22/2026', 'JANUARY', 'MERALCO POWER UTILITIES', '000-101-528-000', 'SERVICES', '18,480.00', '16,500.00', '1,980.00'],
-        ['2/04/2026', 'FEBRUARY', 'APEX PRIME PROPERTIES INC.', '004-889-210-000', 'RENTAL', '44,800.00', '40,000.00', '4,800.00'],
-      ],
-      uploadedBy: 'system',
-      uploadedByEmail: 'system-seed',
-      notes: 'Sample Q1 BIR Summary List of Sales & Purchases workbook',
-      createdAt: now,
-      updatedAt: now,
-    };
-    safeSaveJson(PORTAL_KEYS.VAULT_FILES, [demoSample]);
-  }
-
-  return { clients, metaMap };
+  return { clients: [...registry.clients], metaMap };
 }
 
 const DEFAULT_PREVIEW_ADMIN_USERNAME = 'staff.npbservices';
@@ -391,6 +327,10 @@ function savePreviewUsers(users: StoredPreviewUser[]): void {
 // Active Session & Authorization Context (RBAC + Tenant IDOR Guards)
 // ----------------------------------------------------------------------------
 
+export function isCloudSyncActive(): boolean {
+  return Boolean(isFirebaseConfigured && firebaseAuth.currentUser?.emailVerified);
+}
+
 let activeSessionUser: UserProfile | null = null;
 
 export function setActiveSessionUser(user: UserProfile | null): void {
@@ -398,6 +338,17 @@ export function setActiveSessionUser(user: UserProfile | null): void {
 }
 
 async function resolveCurrentSessionUser(): Promise<UserProfile | null> {
+  if (isCloudSyncActive() && firebaseAuth.currentUser) {
+    if (activeSessionUser && activeSessionUser.id === firebaseAuth.currentUser.uid) {
+      return activeSessionUser;
+    }
+    const profile = await fetchFirebaseUserProfileById(firebaseAuth.currentUser.uid);
+    if (profile) {
+      activeSessionUser = profile;
+      return profile;
+    }
+    return activeSessionUser;
+  }
   if (isSupabaseConfigured && supabase) {
     const { data } = await supabase.auth.getUser();
     if (!data.user) return null;
@@ -550,6 +501,9 @@ export async function changeOwnPassword(params: {
 }
 
 export async function fetchUserProfileById(userId: string): Promise<UserProfile | null> {
+  if (isCloudSyncActive()) {
+    return fetchFirebaseUserProfileById(userId);
+  }
   if (!isSupabaseConfigured || !supabase) {
     const users = loadPreviewUsers();
     const u = users.find((item) => item.id === userId);
@@ -581,6 +535,10 @@ export async function fetchUserProfileById(userId: string): Promise<UserProfile 
 
 export async function listClientDirectories(): Promise<ClientDirectory[]> {
   const sessionUser = await requireAuthenticatedUser();
+
+  if (isCloudSyncActive()) {
+    return listClientDirectoriesCloud(sessionUser);
+  }
 
   if (!isSupabaseConfigured || !supabase) {
     const { clients, metaMap } = ensurePreviewDirectoriesBootstrapped();
@@ -635,6 +593,9 @@ export async function listClientDirectories(): Promise<ClientDirectory[]> {
 
 export async function getClientDirectoryById(clientId: string): Promise<ClientDirectory | null> {
   await requireDirectoryAccess(clientId);
+  if (isCloudSyncActive()) {
+    return getClientDirectoryByIdCloud(clientId);
+  }
   if (!isSupabaseConfigured || !supabase) {
     const all = await listClientDirectories();
     return all.find((c) => c.id === clientId) ?? null;
@@ -659,12 +620,24 @@ export async function createClientDirectoryWithCredentials(params: {
   assignLogin: boolean;
   email?: string;
   password?: string;
-  includeSampleRows?: boolean;
 }): Promise<{ directory: ClientDirectory; credentialNotice?: string }> {
-  await requireAdminUser();
+  const adminUser = await requireAdminUser();
   const parsed = clientDirectoryInputSchema.safeParse(params);
   if (!parsed.success) {
     throw new Error(parsed.error.issues[0]?.message || 'Invalid client directory data.');
+  }
+
+  if (isCloudSyncActive()) {
+    return createClientDirectoryCloud({
+      companyName: parsed.data.companyName,
+      tradeName: parsed.data.tradeName,
+      tin: parsed.data.tin,
+      rdoCode: parsed.data.rdoCode,
+      taxClassification: parsed.data.taxClassification,
+      assignLogin: parsed.data.assignLogin,
+      email: parsed.data.email,
+      adminUid: adminUser.id,
+    });
   }
 
   const cleanCompany = parsed.data.companyName.toUpperCase();
@@ -705,7 +678,7 @@ export async function createClientDirectoryWithCredentials(params: {
       updatedAt: now,
     };
 
-    seedEmptyClientWorkspace(newId, { includeSampleRows: Boolean(params.includeSampleRows) });
+    seedEmptyClientWorkspace(newId);
     safeSaveJson(REGISTRY_KEYS.CLIENTS, [profile, ...clients]);
     metaMap[newId] = {
       tradeName: cleanTrade,
@@ -829,13 +802,22 @@ export async function assignClientLoginCredentials(params: {
   email: string;
   password?: string;
 }): Promise<string | undefined> {
-  await requireAdminUser();
+  const adminUser = await requireAdminUser();
   const parsed = assignCredentialsSchema.safeParse(params);
   if (!parsed.success) {
     throw new Error(parsed.error.issues[0]?.message || 'Enter a valid client username.');
   }
   const cleanUsername = parsed.data.email.toLowerCase();
   const nextPassword = parsed.data.password ?? '';
+
+  if (isCloudSyncActive()) {
+    return assignClientEmailCloud({
+      clientDirectoryId: parsed.data.clientDirectoryId,
+      companyName: parsed.data.companyName,
+      email: cleanUsername,
+      adminUid: adminUser.id,
+    });
+  }
 
   if (!isSupabaseConfigured || !supabase) {
     const users = loadPreviewUsers();
@@ -933,6 +915,10 @@ export async function assignClientLoginCredentials(params: {
 
 export async function deleteClientDirectory(clientId: string): Promise<void> {
   await requireAdminUser();
+  if (isCloudSyncActive()) {
+    await deleteClientDirectoryCloud(clientId);
+    return;
+  }
   if (!isSupabaseConfigured || !supabase) {
     const { clients, metaMap } = ensurePreviewDirectoriesBootstrapped();
     const remaining = clients.filter((c) => c.id !== clientId);
@@ -973,10 +959,14 @@ export interface ClientLedgerBundle {
   accountTitles: string[];
   monthCover: string;
   yearCover: string;
+  customYears?: string[];
 }
 
 export async function loadClientLedgerBundle(clientId: string): Promise<ClientLedgerBundle> {
-  await requireDirectoryAccess(clientId);
+  const sessionUser = await requireDirectoryAccess(clientId);
+  if (isCloudSyncActive()) {
+    return loadClientLedgerBundleCloud(clientId, sessionUser);
+  }
   if (!isSupabaseConfigured || !supabase) {
     const ws = loadClientWorkspace(clientId);
     const expenseRows = upgradePurchasesRows(
@@ -1041,6 +1031,7 @@ export async function saveClientLedgerRows(params: {
   entryKind: LedgerEntryKind;
   rows: LedgerRow[];
   userId?: string;
+  assignedEmail?: string;
 }): Promise<LedgerRow[]> {
   const { clientId, entryKind, rows, userId } = params;
   const sessionUser = await requireDirectoryAccess(clientId);
@@ -1060,6 +1051,17 @@ export async function saveClientLedgerRows(params: {
           : (res.data.auditStatus ?? 'PENDING'),
     } as LedgerRow;
   });
+
+  if (isCloudSyncActive()) {
+    return upsertLedgerRowsCloud({
+      clientId,
+      assignedEmail: params.assignedEmail ?? (sessionUser.role === 'client' ? sessionUser.email : ''),
+      entryKind,
+      rows: validated,
+      actorUid: sessionUser.id,
+      isAdmin: sessionUser.role === 'admin',
+    });
+  }
 
   if (!isSupabaseConfigured || !supabase) {
     const keys = getClientStorageKeys(clientId);
@@ -1083,6 +1085,7 @@ export async function upsertSingleLedgerRows(params: {
   entryKind: LedgerEntryKind;
   rows: LedgerRow[];
   userId?: string;
+  assignedEmail?: string;
 }): Promise<LedgerRow[]> {
   const sessionUser = await requireDirectoryAccess(params.clientId);
   const withIds = params.rows.map((r) => {
@@ -1103,6 +1106,17 @@ export async function upsertSingleLedgerRows(params: {
     } as LedgerRow;
   });
 
+  if (isCloudSyncActive()) {
+    return upsertLedgerRowsCloud({
+      clientId: params.clientId,
+      assignedEmail: params.assignedEmail ?? (sessionUser.role === 'client' ? sessionUser.email : ''),
+      entryKind: params.entryKind,
+      rows: withIds,
+      actorUid: sessionUser.id,
+      isAdmin: sessionUser.role === 'admin',
+    });
+  }
+
   if (!isSupabaseConfigured || !supabase) {
     return withIds;
   }
@@ -1119,8 +1133,17 @@ export async function upsertSingleLedgerRows(params: {
   return (data ?? []).map((d) => mapLedgerRowFromDb(d as Record<string, unknown>));
 }
 
-export async function deleteLedgerRowRemote(rowId: string): Promise<void> {
+export async function deleteLedgerRowRemote(rowId: string, clientId?: string): Promise<void> {
   const sessionUser = await requireAuthenticatedUser();
+  if (isCloudSyncActive()) {
+    const targetClientId = clientId || sessionUser.clientDirectoryId;
+    if (!targetClientId) {
+      throw new Error('Client directory ID required to delete cloud ledger entry.');
+    }
+    await requireDirectoryAccess(targetClientId);
+    await deleteLedgerRowCloud(targetClientId, rowId);
+    return;
+  }
   if (!isSupabaseConfigured || !supabase) return;
   let query = supabase.from('ledger_entries').delete().eq('id', rowId);
   if (sessionUser.role !== 'admin') {
@@ -1139,6 +1162,10 @@ export async function clearLedgerRowsPeriodRemote(
   idsToDelete: string[]
 ): Promise<void> {
   await requireDirectoryAccess(clientId);
+  if (isCloudSyncActive()) {
+    await clearLedgerRowsPeriodCloud(clientId, idsToDelete);
+    return;
+  }
   if (!isSupabaseConfigured || !supabase || idsToDelete.length === 0) return;
   const { error } = await supabase
     .from('ledger_entries')
@@ -1152,9 +1179,17 @@ export async function clearLedgerRowsPeriodRemote(
 export async function updateLedgerAuditStatus(
   rowId: string,
   auditStatus: AuditStatus,
-  auditNote = ''
+  auditNote = '',
+  clientId?: string
 ): Promise<void> {
   await requireAdminUser();
+  if (isCloudSyncActive()) {
+    if (!clientId) {
+      throw new Error('Client directory ID required for cloud audit update.');
+    }
+    await updateLedgerAuditStatusCloud(clientId, rowId, auditStatus, auditNote);
+    return;
+  }
   if (!isSupabaseConfigured || !supabase) return;
   const { error } = await supabase
     .from('ledger_entries')
@@ -1174,6 +1209,10 @@ export async function listVaultFiles(clientDirectoryId?: string): Promise<VaultX
 
   if (clientDirectoryId && sessionUser.role !== 'admin' && clientDirectoryId !== sessionUser.clientDirectoryId) {
     throw new Error('Unauthorized: cannot list vault files for another client directory.');
+  }
+
+  if (isCloudSyncActive()) {
+    return listVaultFilesCloud(sessionUser, clientDirectoryId);
   }
 
   if (!isSupabaseConfigured || !supabase) {
@@ -1199,9 +1238,10 @@ export async function listVaultFiles(clientDirectoryId?: string): Promise<VaultX
 }
 
 async function createVaultFileMetadata(
-  input: Omit<VaultXlsxFile, 'id' | 'createdAt' | 'updatedAt'>
+  input: Omit<VaultXlsxFile, 'id' | 'createdAt' | 'updatedAt'>,
+  assignedEmail = ''
 ): Promise<VaultXlsxFile> {
-  await requireDirectoryAccess(input.clientDirectoryId);
+  const sessionUser = await requireDirectoryAccess(input.clientDirectoryId);
   const parsed = vaultMetadataInputSchema.safeParse(input);
   if (!parsed.success) {
     throw new Error(parsed.error.issues[0]?.message || 'Invalid vault file metadata.');
@@ -1209,6 +1249,17 @@ async function createVaultFileMetadata(
   const clean = parsed.data;
   if (!clean.storagePath.startsWith(`${sanitizeSegment(clean.clientDirectoryId, 'unassigned')}/`)) {
     throw new Error('Storage path does not match target client directory.');
+  }
+
+  if (isCloudSyncActive()) {
+    const fileId = sanitizeDocId(`auto_${clean.taxPeriod}`, 'vault');
+    return upsertVaultFileCloud({
+      clientId: clean.clientDirectoryId,
+      assignedEmail,
+      fileId,
+      data: clean,
+      actorUid: sessionUser.id,
+    });
   }
 
   const now = new Date().toISOString();
@@ -1260,6 +1311,11 @@ async function deleteVaultFileRecord(file: VaultXlsxFile): Promise<void> {
   }
   await removeVaultStorageObject(file.storagePath, file.bucketName);
 
+  if (isCloudSyncActive()) {
+    await deleteVaultFileCloud(file.clientDirectoryId, file.id);
+    return;
+  }
+
   if (!isSupabaseConfigured || !supabase) {
     const all = safeLoadJson<VaultXlsxFile[]>(PORTAL_KEYS.VAULT_FILES, []);
     safeSaveJson(
@@ -1295,6 +1351,7 @@ export async function syncConsolidatedPeriodToAdminVault(params: {
     userId,
     userEmail,
   } = params;
+  const sessionUser = await requireDirectoryAccess(client.id);
   const entryScope: VaultEntryScope = 'SLP';
   const fallbackYear = String(new Date().getFullYear());
   const cleanYear = sanitizeSegment((year || '').trim() || fallbackYear, fallbackYear);
@@ -1311,7 +1368,17 @@ export async function syncConsolidatedPeriodToAdminVault(params: {
   let existing: VaultXlsxFile | undefined;
   let legacySplitFiles: VaultXlsxFile[] = [];
 
-  if (!isSupabaseConfigured || !supabase) {
+  if (isCloudSyncActive()) {
+    const mapped = await listVaultFilesCloud(sessionUser, client.id);
+    existing = mapped.find((f) => f.storagePath === storagePath || f.taxPeriod === taxPeriod);
+    legacySplitFiles = mapped.filter(
+      (f) =>
+        f.taxPeriod === taxPeriod &&
+        f.storagePath !== storagePath &&
+        f.storagePath.includes('/auto_') &&
+        (f.entryScope === 'SALES' || f.entryScope === 'EXPENSE')
+    );
+  } else if (!isSupabaseConfigured || !supabase) {
     ensurePreviewDirectoriesBootstrapped();
     const all = safeLoadJson<VaultXlsxFile[]>(PORTAL_KEYS.VAULT_FILES, []);
     existing = all.find(
@@ -1376,6 +1443,32 @@ export async function syncConsolidatedPeriodToAdminVault(params: {
 
   const notes = `Consolidated (SALES: ${salesRowsForPeriod.length}, PURCHASES: ${purchasesRowsForPeriod.length})`;
 
+  if (isCloudSyncActive()) {
+    const fileId = existing?.id || sanitizeDocId(`auto_${taxPeriod}`, 'vault');
+    return upsertVaultFileCloud({
+      clientId: client.id,
+      assignedEmail: client.assignedEmail ?? '',
+      fileId,
+      data: {
+        clientDirectoryId: client.id,
+        fileName,
+        storagePath,
+        bucketName: VAULT_BUCKET,
+        sizeBytes: file.size,
+        taxYear: cleanYear,
+        taxPeriod,
+        entryScope,
+        sheetName: preview.sheetNames.join(' & ') || preview.sheetName || 'SALES & PURCHASES',
+        previewHeaders: preview.headers,
+        previewRows: preview.rows.slice(0, 20),
+        uploadedBy: userId ?? sessionUser.id,
+        uploadedByEmail: userEmail ?? sessionUser.email,
+        notes,
+      },
+      actorUid: sessionUser.id,
+    });
+  }
+
   if (existing) {
     const now = new Date().toISOString();
     if (!isSupabaseConfigured || !supabase) {
@@ -1427,20 +1520,23 @@ export async function syncConsolidatedPeriodToAdminVault(params: {
     return mapVaultFileFromDb(data as Record<string, unknown>);
   }
 
-  return createVaultFileMetadata({
-    clientDirectoryId: client.id,
-    fileName,
-    storagePath,
-    bucketName: VAULT_BUCKET,
-    sizeBytes: file.size,
-    taxYear: cleanYear,
-    taxPeriod,
-    entryScope,
-    sheetName: preview.sheetNames.join(' & ') || preview.sheetName || 'SALES & PURCHASES',
-    previewHeaders: preview.headers,
-    previewRows: preview.rows.slice(0, 20),
-    uploadedBy: userId ?? '',
-    uploadedByEmail: userEmail ?? '',
-    notes,
-  });
+  return createVaultFileMetadata(
+    {
+      clientDirectoryId: client.id,
+      fileName,
+      storagePath,
+      bucketName: VAULT_BUCKET,
+      sizeBytes: file.size,
+      taxYear: cleanYear,
+      taxPeriod,
+      entryScope,
+      sheetName: preview.sheetNames.join(' & ') || preview.sheetName || 'SALES & PURCHASES',
+      previewHeaders: preview.headers,
+      previewRows: preview.rows.slice(0, 20),
+      uploadedBy: userId ?? '',
+      uploadedByEmail: userEmail ?? '',
+      notes,
+    },
+    client.assignedEmail ?? ''
+  );
 }

@@ -160,9 +160,9 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
   return (
     <section className="rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl overflow-hidden shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
       {/* Filter Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 px-5 py-3.5">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0 w-full sm:w-auto">
-          <div className="relative flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px] sm:max-w-xs">
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between border-b border-slate-200/70 px-4 sm:px-5 py-3.5">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 flex-1 min-w-0">
+          <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-xs">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -173,7 +173,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                   ? 'Search payee, TIN, ref no., particular, account...'
                   : 'Search payor, TIN, branch, remarks...'
               }
-              className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs leading-normal text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+              className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 text-xs leading-normal text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
             />
           </div>
 
@@ -182,7 +182,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
               value={monthFilter}
               onChange={(e) => setMonthFilter(e.target.value)}
               aria-label="Filter by month"
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium leading-normal text-slate-700 focus:border-blue-600 focus:outline-none"
+              className="h-10 sm:h-9 w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium leading-normal text-slate-700 focus:border-blue-600 focus:outline-none"
             >
               <option value="ALL">All Months</option>
               {availableMonths.map((m) => (
@@ -193,31 +193,35 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
             </select>
           )}
 
-          <div className="inline-flex flex-wrap max-w-full rounded-lg bg-slate-100 p-0.5">
+          <div
+            className={`grid w-full sm:w-auto sm:inline-flex rounded-lg bg-slate-100 p-0.5 h-10 sm:h-9 ${
+              categoryFilterOptions.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+            }`}
+          >
             {categoryFilterOptions.map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setCategoryFilter(cat)}
-                className={`inline-flex items-center justify-center rounded-md px-2.5 py-1 text-xs font-medium leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex h-full items-center justify-center rounded-md px-1.5 sm:px-2.5 text-[11px] sm:text-xs font-medium leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   categoryFilter === cat
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {cat === 'ALL' ? 'All Categories' : cat}
+                {cat === 'ALL' ? 'All' : cat}
               </button>
             ))}
           </div>
 
           {mode === 'SALES' ? (
-            <div className="inline-flex flex-wrap max-w-full rounded-lg bg-slate-100 p-0.5">
+            <div className="grid w-full sm:w-auto sm:inline-flex grid-cols-3 rounded-lg bg-slate-100 p-0.5 h-10 sm:h-9">
               {(['ALL', 'PRIVATE', 'GOVT'] as const).map((ent) => (
                 <button
                   key={ent}
                   type="button"
                   onClick={() => setEntityFilter(ent)}
-                  className={`inline-flex items-center justify-center rounded-md px-2.5 py-1 text-xs font-medium leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex h-full items-center justify-center rounded-md px-2 sm:px-2.5 text-[11px] sm:text-xs font-medium leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     entityFilter === ent
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -228,12 +232,12 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
               ))}
             </div>
           ) : (
-            <>
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
               <select
                 value={classFilter}
                 onChange={(e) => setClassFilter(e.target.value as 'ALL' | PayeeClassification)}
                 aria-label="Filter by classification"
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium leading-normal text-slate-700 focus:border-blue-600 focus:outline-none"
+                className="h-10 sm:h-9 w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium leading-normal text-slate-700 focus:border-blue-600 focus:outline-none"
               >
                 <option value="ALL">All Classifications</option>
                 <option value="N/A">N/A</option>
@@ -245,48 +249,50 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                 value={agentFilter}
                 onChange={(e) => setAgentFilter(e.target.value as 'ALL' | YesNo)}
                 aria-label="Filter by withholding agent"
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium leading-normal text-slate-700 focus:border-blue-600 focus:outline-none"
+                className="h-10 sm:h-9 w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium leading-normal text-slate-700 focus:border-blue-600 focus:outline-none"
               >
                 <option value="ALL">WHT Agent: All</option>
                 <option value="YES">WHT Agent: YES</option>
                 <option value="NO">WHT Agent: NO</option>
               </select>
-            </>
+            </div>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onToggleNeedsReviewOnly(!needsReviewOnly)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              needsReviewOnly
-                ? 'border-amber-400 bg-amber-50 text-amber-900'
-                : totalFlagged > 0
-                ? 'border-amber-200 bg-amber-50/60 text-amber-800 hover:bg-amber-100'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <Filter className="h-3.5 w-3.5 shrink-0" />
-            <span>Needs Review ({totalFlagged})</span>
-          </button>
-
-          {hasActiveFilters && (
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={clearFilters}
-              className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-xs font-medium leading-normal text-blue-700 hover:bg-blue-50 whitespace-nowrap cursor-pointer"
+              onClick={() => onToggleNeedsReviewOnly(!needsReviewOnly)}
+              className={`inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                needsReviewOnly
+                  ? 'border-amber-400 bg-amber-50 text-amber-900'
+                  : totalFlagged > 0
+                  ? 'border-amber-200 bg-amber-50/60 text-amber-800 hover:bg-amber-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
             >
-              Reset Filters
+              <Filter className="h-3.5 w-3.5 shrink-0" />
+              <span>Needs Review ({totalFlagged})</span>
             </button>
-          )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="inline-flex h-10 sm:h-9 items-center rounded-lg px-2.5 text-xs font-medium leading-normal text-blue-700 hover:bg-blue-50 whitespace-nowrap cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            )}
+          </div>
 
           {/* Mobile View Switcher */}
-          <div className="inline-flex md:hidden rounded-lg bg-slate-100 p-0.5">
+          <div className="inline-flex md:hidden h-10 rounded-lg bg-slate-100 p-0.5 shrink-0">
             <button
               type="button"
               onClick={() => setMobileView('CARDS')}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+              className={`inline-flex h-full items-center justify-center rounded-md px-3 text-xs font-medium whitespace-nowrap ${
                 mobileView === 'CARDS' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
@@ -295,7 +301,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
             <button
               type="button"
               onClick={() => setMobileView('GRID')}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+              className={`inline-flex h-full items-center justify-center rounded-md px-3 text-xs font-medium whitespace-nowrap ${
                 mobileView === 'GRID' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
@@ -410,49 +416,100 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                       </div>
                     )}
 
+                    {row.auditStatus && row.auditStatus !== 'PENDING' && (
+                      <div className="text-[11px] font-semibold">
+                        <span
+                          className={
+                            row.auditStatus === 'APPROVED' ? 'text-emerald-700' : 'text-rose-700'
+                          }
+                        >
+                          CPA Review: {row.auditStatus}
+                        </span>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                       {hasMathFix && (
                         <button
                           type="button"
                           onClick={() => onFixMathRow(row)}
-                          className="inline-flex items-center justify-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium leading-normal text-amber-900 whitespace-nowrap"
+                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-medium leading-normal text-amber-900 whitespace-nowrap"
                         >
-                          <Wrench className="h-3 w-3 shrink-0" />
-                          Fix Math
+                          <Wrench className="h-3.5 w-3.5 shrink-0" />
+                          <span>Fix Math</span>
                         </button>
                       )}
                       {mode === 'SALES' && row.actual === null && expectedActual !== null && (
                         <button
                           type="button"
                           onClick={() => onComputeActualRow(row)}
-                          className="inline-flex items-center justify-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium leading-normal text-blue-700 whitespace-nowrap"
+                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-medium leading-normal text-blue-700 whitespace-nowrap"
                         >
-                          <Calculator className="h-3 w-3 shrink-0" />
-                          Set Actual
+                          <Calculator className="h-3.5 w-3.5 shrink-0" />
+                          <span>Set Actual</span>
                         </button>
+                      )}
+                      {isAdminMode && onSetAuditStatus && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSetAuditStatus(
+                                row.id,
+                                row.auditStatus === 'APPROVED' ? 'PENDING' : 'APPROVED'
+                              )
+                            }
+                            className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-normal whitespace-nowrap ${
+                              row.auditStatus === 'APPROVED'
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                : 'border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                            <span>{row.auditStatus === 'APPROVED' ? 'Approved' : 'Approve'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSetAuditStatus(
+                                row.id,
+                                row.auditStatus === 'FLAGGED' ? 'PENDING' : 'FLAGGED'
+                              )
+                            }
+                            className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-normal whitespace-nowrap ${
+                              row.auditStatus === 'FLAGGED'
+                                ? 'border-rose-300 bg-rose-50 text-rose-800'
+                                : 'border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            <Flag className="h-3.5 w-3.5 shrink-0" />
+                            <span>{row.auditStatus === 'FLAGGED' ? 'Flagged' : 'Flag'}</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
                         onClick={() => onDuplicateNextCategory(row)}
-                        className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium leading-normal text-slate-700 whitespace-nowrap"
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium leading-normal text-slate-700 whitespace-nowrap"
                       >
-                        <CopyPlus className="h-3 w-3 shrink-0" />
-                        Next Cat
+                        <CopyPlus className="h-3.5 w-3.5 shrink-0" />
+                        <span>Next Cat</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onEditRow(row)}
-                        className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium leading-normal text-slate-700 whitespace-nowrap"
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium leading-normal text-slate-700 whitespace-nowrap"
                       >
-                        <Edit3 className="h-3 w-3 shrink-0" />
-                        Edit
+                        <Edit3 className="h-3.5 w-3.5 shrink-0" />
+                        <span>Edit</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeleteRow(row.id)}
-                        className="inline-flex items-center justify-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-xs font-medium leading-normal text-red-700"
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-xs font-medium leading-normal text-red-700 whitespace-nowrap"
                       >
-                        <Trash2 className="h-3 w-3 shrink-0" />
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>Delete</span>
                       </button>
                     </div>
                   </div>
@@ -699,7 +756,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                                 type="button"
                                 onClick={() => onFixMathRow(row)}
                                 title="Auto-fix VAT & Withholding Tax math"
-                                className="inline-flex items-center justify-center rounded p-1 text-amber-700 hover:bg-amber-100 cursor-pointer"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-amber-700 hover:bg-amber-100 cursor-pointer"
                               >
                                 <Wrench className="h-3.5 w-3.5" />
                               </button>
@@ -709,7 +766,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                               type="button"
                               onClick={() => onDuplicateNextCategory(row)}
                               title="Duplicate Row (Next Category)"
-                              className="inline-flex items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
                             >
                               <CopyPlus className="h-3.5 w-3.5" />
                             </button>
@@ -718,7 +775,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                               type="button"
                               onClick={() => onEditRow(row)}
                               title="Edit row"
-                              className="inline-flex items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                             >
                               <Edit3 className="h-3.5 w-3.5" />
                             </button>
@@ -729,7 +786,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                                   type="button"
                                   onClick={() => onSetAuditStatus(row.id, row.auditStatus === 'APPROVED' ? 'PENDING' : 'APPROVED')}
                                   title={row.auditStatus === 'APPROVED' ? 'Approved (click to revert)' : 'Approve entry'}
-                                  className={`inline-flex items-center justify-center rounded p-1 cursor-pointer ${
+                                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md cursor-pointer ${
                                     row.auditStatus === 'APPROVED'
                                       ? 'bg-emerald-100 text-emerald-700'
                                       : 'text-slate-400 hover:bg-emerald-50 hover:text-emerald-700'
@@ -741,7 +798,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                                   type="button"
                                   onClick={() => onSetAuditStatus(row.id, row.auditStatus === 'FLAGGED' ? 'PENDING' : 'FLAGGED')}
                                   title={row.auditStatus === 'FLAGGED' ? 'Flagged (click to unflag)' : 'Flag entry for client'}
-                                  className={`inline-flex items-center justify-center rounded p-1 cursor-pointer ${
+                                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md cursor-pointer ${
                                     row.auditStatus === 'FLAGGED'
                                       ? 'bg-rose-100 text-rose-700'
                                       : 'text-slate-400 hover:bg-rose-50 hover:text-rose-700'
@@ -768,7 +825,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                               type="button"
                               onClick={() => onDeleteRow(row.id)}
                               title="Delete row"
-                              className="inline-flex items-center justify-center rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -998,7 +1055,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                                 type="button"
                                 onClick={() => onFixMathRow(row)}
                                 title="Auto-fix VAT & Withholding Tax math"
-                                className="inline-flex items-center justify-center rounded p-1 text-amber-700 hover:bg-amber-100 cursor-pointer"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-amber-700 hover:bg-amber-100 cursor-pointer"
                               >
                                 <Wrench className="h-3.5 w-3.5" />
                               </button>
@@ -1008,7 +1065,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                               type="button"
                               onClick={() => onDuplicateNextCategory(row)}
                               title="Duplicate Row (Next Category)"
-                              className="inline-flex items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
                             >
                               <CopyPlus className="h-3.5 w-3.5" />
                             </button>
@@ -1017,7 +1074,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                               type="button"
                               onClick={() => onEditRow(row)}
                               title="Edit row"
-                              className="inline-flex items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                             >
                               <Edit3 className="h-3.5 w-3.5" />
                             </button>
@@ -1028,7 +1085,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                                   type="button"
                                   onClick={() => onSetAuditStatus(row.id, row.auditStatus === 'APPROVED' ? 'PENDING' : 'APPROVED')}
                                   title={row.auditStatus === 'APPROVED' ? 'Approved (click to revert)' : 'Approve entry'}
-                                  className={`inline-flex items-center justify-center rounded p-1 cursor-pointer ${
+                                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md cursor-pointer ${
                                     row.auditStatus === 'APPROVED'
                                       ? 'bg-emerald-100 text-emerald-700'
                                       : 'text-slate-400 hover:bg-emerald-50 hover:text-emerald-700'
@@ -1040,7 +1097,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                                   type="button"
                                   onClick={() => onSetAuditStatus(row.id, row.auditStatus === 'FLAGGED' ? 'PENDING' : 'FLAGGED')}
                                   title={row.auditStatus === 'FLAGGED' ? 'Flagged (click to unflag)' : 'Flag entry for client'}
-                                  className={`inline-flex items-center justify-center rounded p-1 cursor-pointer ${
+                                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md cursor-pointer ${
                                     row.auditStatus === 'FLAGGED'
                                       ? 'bg-rose-100 text-rose-700'
                                       : 'text-slate-400 hover:bg-rose-50 hover:text-rose-700'
@@ -1067,7 +1124,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                               type="button"
                               onClick={() => onDeleteRow(row.id)}
                               title="Delete row"
-                              className="inline-flex items-center justify-center rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>

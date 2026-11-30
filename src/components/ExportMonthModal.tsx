@@ -304,10 +304,10 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-3xl rounded-[24px] border-2 border-white bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-4 backdrop-blur-xs">
+      <div className="w-full max-w-3xl rounded-[24px] border-2 border-white bg-white shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-4 sm:px-5 py-3.5 sm:py-4">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#0B4DA2] text-white">
               <Calendar className="h-4 w-4" />
@@ -317,7 +317,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 Choose Month or Quarter to Export
               </h2>
               <p className="text-[11px] leading-normal text-slate-500 break-words">
-                {clientName} · Export consolidated Sales &amp; Purchases (separate sheets) or individual ledgers
+                {clientName} · Consolidated Sales &amp; Purchases or individual ledgers
               </p>
             </div>
           </div>
@@ -325,14 +325,14 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close export modal"
-            className="inline-flex items-center justify-center rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer shrink-0"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="overflow-y-auto p-5 space-y-5">
+        <div className="overflow-y-auto p-4 sm:p-5 space-y-4 sm:space-y-5">
           {clientOptions && clientOptions.length > 0 && onChangeClient && (
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
@@ -342,7 +342,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 value={selectedClientId ?? ''}
                 onChange={(e) => onChangeClient(e.target.value)}
                 aria-label="Select client directory"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                className="h-10 sm:h-9 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
               >
                 {clientOptions.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -359,11 +359,11 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
               <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                 Export Format
               </label>
-              <div className="grid grid-cols-3 rounded-xl border border-slate-200 bg-[#F4F8FD] p-0.5">
+              <div className="grid h-10 sm:h-9 grid-cols-3 rounded-xl border border-slate-200 bg-[#F4F8FD] p-0.5">
                 <button
                   type="button"
                   onClick={() => handleSelectFormat('XLSX')}
-                  className={`inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-xs font-semibold leading-normal whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full items-center justify-center rounded-lg px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                     format === 'XLSX'
                       ? 'bg-[#18181B] text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -374,7 +374,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectFormat('CSV')}
-                  className={`inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-xs font-semibold leading-normal whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full items-center justify-center rounded-lg px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                     format === 'CSV'
                       ? 'bg-[#18181B] text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -385,7 +385,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectFormat('COPY_SHEETS')}
-                  className={`inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-xs font-semibold leading-normal whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full items-center justify-center rounded-lg px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                     format === 'COPY_SHEETS'
                       ? 'bg-[#18181B] text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -400,24 +400,25 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
               <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                 Workbook Sheets
               </label>
-              <div className="grid grid-cols-3 rounded-xl border border-slate-200 bg-[#F4F8FD] p-0.5">
+              <div className="grid h-10 sm:h-9 grid-cols-3 rounded-xl border border-slate-200 bg-[#F4F8FD] p-0.5">
                 <button
                   type="button"
                   onClick={() => handleSelectScope('CONSOLIDATED')}
                   title="One .xlsx file with SALES and PURCHASES on separate sheets"
-                  className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold leading-normal whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full items-center justify-center gap-1 rounded-lg px-1 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                     exportScope === 'CONSOLIDATED'
                       ? 'bg-[#0B4DA2] text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <Layers className="h-3 w-3 shrink-0" />
-                  <span>Both (2 Sheets)</span>
+                  <Layers className="h-3 w-3 shrink-0 hidden sm:inline" />
+                  <span className="hidden sm:inline">Both (2 Sheets)</span>
+                  <span className="sm:hidden">Both Sheets</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSelectScope('SALES')}
-                  className={`inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-xs font-semibold leading-normal whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full items-center justify-center rounded-lg px-1 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                     exportScope === 'SALES'
                       ? 'bg-[#0B4DA2] text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -428,13 +429,14 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectScope('PURCHASES')}
-                  className={`inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-xs font-semibold leading-normal whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full items-center justify-center rounded-lg px-1 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                     exportScope === 'PURCHASES'
                       ? 'bg-[#0B4DA2] text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  PURCHASES ({purchasesRows.length})
+                  <span className="hidden sm:inline">PURCHASES ({purchasesRows.length})</span>
+                  <span className="sm:hidden">EXP ({purchasesRows.length})</span>
                 </button>
               </div>
             </div>
@@ -447,7 +449,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 value={yearFilter}
                 onChange={(e) => setYearFilter(e.target.value)}
                 aria-label="Export year"
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                className="h-10 sm:h-9 w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none"
               >
                 {availableYears.map((y) => (
                   <option key={y} value={y}>
@@ -479,7 +481,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                             setMultiSelect(false);
                             setSelectedMonths([activeMonthCover as FilingMonth]);
                           }}
-                          className={`rounded-md border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                          className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
                             !allMonthsMode &&
                             selectedMonths.length === 1 &&
                             selectedMonths[0] === activeMonthCover
@@ -487,14 +489,14 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          Current Cover ({MONTH_SHORT_LABELS[activeMonthCover as FilingMonth]})
+                          Current ({MONTH_SHORT_LABELS[activeMonthCover as FilingMonth]})
                         </button>
                       )}
 
                     <button
                       type="button"
                       onClick={handleSelectAllMonths}
-                      className={`rounded-md border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                      className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
                         allMonthsMode
                           ? 'border-slate-900 bg-slate-900 text-white'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -519,7 +521,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                           key={q.label}
                           type="button"
                           onClick={() => handleSelectQuarter(q.months)}
-                          className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                          className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
                             isQSelected
                               ? 'border-[#0B4DA2] bg-[#E7F0FC] text-[#0B4DA2]'
                               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -531,7 +533,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                     })}
                   </div>
 
-                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                  <label className="inline-flex h-8 items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none whitespace-nowrap">
                     <input
                       type="checkbox"
                       checked={multiSelect}
@@ -543,9 +545,9 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                           setSelectedMonths([selectedMonths[0]]);
                         }
                       }}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
                     />
-                    Multi-month
+                    <span>Multi-month</span>
                   </label>
                 </div>
 
@@ -661,8 +663,8 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 bg-[#F4F8FD]/70 px-5 py-3.5">
-          <div className="text-[11px] text-slate-500">
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 border-t border-slate-200/80 bg-[#F4F8FD]/70 px-4 sm:px-5 py-3.5">
+          <div className="text-[11px] leading-normal text-slate-500 text-center sm:text-left">
             {loadingClientData
               ? 'Loading ledger entries...'
               : matchingTotalRowsCount === 0
@@ -671,11 +673,11 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
               ? 'Exports 1 .xlsx workbook with SALES and PURCHASES on separate sheets.'
               : 'Ready to export with official BIR header layout.'}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex h-10 sm:h-9 w-full sm:w-auto items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
             >
               Cancel
             </button>
@@ -683,22 +685,24 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
               type="button"
               disabled={matchingTotalRowsCount === 0 || loadingClientData}
               onClick={handleSubmit}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#18181B] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 cursor-pointer"
+              className="inline-flex h-10 sm:h-9 w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap cursor-pointer"
             >
               {format === 'XLSX' ? (
-                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
               ) : format === 'CSV' ? (
-                <Download className="h-3.5 w-3.5" />
+                <Download className="h-3.5 w-3.5 shrink-0" />
               ) : (
-                <ClipboardCopy className="h-3.5 w-3.5" />
+                <ClipboardCopy className="h-3.5 w-3.5 shrink-0" />
               )}
-              {format === 'XLSX'
-                ? exportScope === 'CONSOLIDATED'
-                  ? `Export Consolidated .xlsx (${matchingTotalRowsCount})`
-                  : `Export .xlsx (${matchingTotalRowsCount})`
-                : format === 'CSV'
-                ? `Export .csv (${matchingTotalRowsCount})`
-                : `Copy for Sheets (${matchingTotalRowsCount})`}
+              <span>
+                {format === 'XLSX'
+                  ? exportScope === 'CONSOLIDATED'
+                    ? `Export Consolidated .xlsx (${matchingTotalRowsCount})`
+                    : `Export .xlsx (${matchingTotalRowsCount})`
+                  : format === 'CSV'
+                  ? `Export .csv (${matchingTotalRowsCount})`
+                  : `Copy for Sheets (${matchingTotalRowsCount})`}
+              </span>
             </button>
           </div>
         </div>

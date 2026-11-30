@@ -15,11 +15,12 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={install}
-        className="inline-flex items-center gap-2 rounded-xl border border-slate-200/90 bg-white/90 px-3 py-1.5 text-xs font-medium leading-normal text-slate-700 transition-colors hover:bg-[#F4F8FD] hover:text-[#0B4DA2] whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/90 px-2.5 sm:px-3 text-xs font-medium leading-normal text-slate-700 transition-colors hover:bg-[#F4F8FD] hover:text-[#0B4DA2] whitespace-nowrap shrink-0 cursor-pointer"
         title="Install TaxLedger for offline desktop or mobile access"
       >
         <Download className="h-3.5 w-3.5 shrink-0" />
-        <span>Install App</span>
+        <span className="hidden sm:inline">Install App</span>
+        <span className="sm:hidden">Install</span>
       </button>
     );
   }
@@ -30,10 +31,11 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/90 px-3 py-1.5 text-xs font-medium leading-normal text-slate-700 transition-colors hover:bg-[#F4F8FD] hover:text-[#0B4DA2] whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/90 px-2.5 sm:px-3 text-xs font-medium leading-normal text-slate-700 transition-colors hover:bg-[#F4F8FD] hover:text-[#0B4DA2] whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Share className="h-3.5 w-3.5 shrink-0" />
-          <span>Install iOS</span>
+          <span className="hidden sm:inline">Install iOS</span>
+          <span className="sm:hidden">Install</span>
         </button>
 
         {showIOSGuide && (

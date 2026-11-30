@@ -957,18 +957,18 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   return (
     <section className="rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
       {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/70 px-5 py-3.5">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 px-4 sm:px-5 py-3.5">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
           <h2 className="font-display text-sm font-semibold leading-snug text-slate-900">
             {editingRow ? `Edit ${displayModeLabel} Entry` : `Encode ${displayModeLabel} Transaction`}
           </h2>
-          <span className="inline-flex items-center rounded-lg bg-[#E7F0FC] px-2.5 py-0.5 text-[11px] font-semibold leading-normal text-[#0B4DA2] whitespace-nowrap">
-            Cover: {coveredMonth === 'ALL' ? (coveredYear === 'ALL' ? 'ALL MONTHS' : `ALL MONTHS ${coveredYear}`) : coveredYear === 'ALL' ? coveredMonth : `${coveredMonth} ${coveredYear}`}
+          <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+            · {coveredMonth === 'ALL' ? (coveredYear === 'ALL' ? 'ALL MONTHS' : `ALL MONTHS ${coveredYear}`) : coveredYear === 'ALL' ? coveredMonth : `${coveredMonth} ${coveredYear}`}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4">
-          <label className="inline-flex items-center gap-2 text-xs font-medium leading-normal text-slate-700 cursor-pointer select-none">
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex h-9 items-center gap-2 text-xs font-medium leading-normal text-slate-700 cursor-pointer select-none">
             <input
               type="checkbox"
               checked={autoCalcEnabled}
@@ -992,14 +992,14 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
               }}
               className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
             />
-            <span>Auto-Calculate VAT &amp; WHT</span>
+            <span className="whitespace-nowrap">Auto-Calculate VAT &amp; WHT</span>
           </label>
 
           {editingRow && (
             <button
               type="button"
               onClick={onCancelEdit}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
             >
               <X className="h-3.5 w-3.5 shrink-0" />
               <span>Cancel Edit</span>
@@ -1008,15 +1008,15 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} autoComplete="off" className="p-5 space-y-5">
+      <form onSubmit={handleSubmit} autoComplete="off" className="p-4 sm:p-5 space-y-4 sm:space-y-5">
         {/* Shared Transaction Header */}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12 items-end">
           {/* Date */}
           <div className="lg:col-span-2">
-            <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">
-              DATE <span className="text-red-600">*</span>
+            <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
+              DATE <span className="ml-0.5 text-red-600">*</span>
             </label>
-            <div className="flex items-stretch gap-1">
+            <div className="flex items-stretch gap-1.5">
               <input
                 type="text"
                 autoComplete="off"
@@ -1034,9 +1034,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                     onChangeCoveredYear?.(derivedYear);
                   }
                 }}
-                className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                className="h-10 sm:h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
               />
-              <div className="relative flex w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15 transition-colors">
+              <div className="relative flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15 transition-colors">
                 <Calendar className="h-4 w-4 pointer-events-none" />
                 <input
                   type="date"
@@ -1072,7 +1072,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
           {/* Month */}
           <div className="lg:col-span-2">
-            <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">MONTH</label>
+            <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
+              MONTH
+            </label>
             <select
               value={month}
               onChange={(e) => {
@@ -1084,7 +1086,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                 }
               }}
               aria-label="Filing month"
-              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm font-medium leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+              className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
             >
               {!FILING_MONTHS.includes(month as (typeof FILING_MONTHS)[number]) && month && (
                 <option value={month}>{month}</option>
@@ -1099,16 +1101,16 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
           {/* TIN */}
           <div className="lg:col-span-3">
-            <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-              <label className="block text-xs font-medium leading-normal text-slate-600">
+            <div className="flex min-h-[20px] flex-wrap items-center justify-between gap-1 mb-1.5">
+              <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600">
                 TIN
               </label>
               {tinDigits.length > 0 && !isValidTinDigits(tinDigits) ? (
-                <span className="text-[11px] font-medium leading-normal text-amber-700">
+                <span className="text-[11px] font-medium leading-normal text-amber-700 whitespace-nowrap">
                   {tinDigits.length}/9 or 12 digits
                 </span>
               ) : tinAutofilled ? (
-                <span className="text-[11px] font-medium leading-normal text-[#0B4DA2]">
+                <span className="text-[11px] font-medium leading-normal text-[#0B4DA2] whitespace-nowrap">
                   Autofilled
                 </span>
               ) : null}
@@ -1120,38 +1122,38 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                 autoComplete="off"
                 value={tin}
                 onChange={(e) => handleTinChange(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
               />
             </div>
           </div>
 
           {/* PAYOR / PAYEE/SUPPLIER */}
           <div className="lg:col-span-3">
-            <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">
-              {entityLabel} <span className="text-red-600">*</span>
+            <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
+              {entityLabel} <span className="ml-0.5 text-red-600">*</span>
             </label>
             <input
               type="text"
               autoComplete="off"
               value={payor}
               onChange={(e) => setPayor(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+              className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
             />
           </div>
 
           {/* Mode-specific Header Toggle: PRIVATE OR GOVT (Sales) OR CLASSIFICATION (Purchases) */}
           {mode === 'SALES' ? (
             <div className="lg:col-span-2">
-              <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">
+              <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
                 PRIVATE OR GOVT
               </label>
-              <div className="grid grid-cols-2 rounded-lg border border-slate-300 bg-slate-50 p-0.5">
+              <div className="grid h-10 sm:h-9 grid-cols-2 rounded-lg border border-slate-300 bg-slate-50 p-0.5">
                 {(['PRIVATE', 'GOVT'] as const).map((type) => (
                   <button
                     key={type}
                     type="button"
                     onClick={() => handleEntityTypeChange(type)}
-                    className={`inline-flex items-center justify-center rounded-md py-1.5 text-xs font-semibold leading-normal transition-colors cursor-pointer ${
+                    className={`inline-flex h-full items-center justify-center rounded-md text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                       privateOrGovt === type
                         ? type === 'GOVT'
                           ? 'bg-slate-900 text-white'
@@ -1166,13 +1168,13 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             </div>
           ) : (
             <div className="lg:col-span-2">
-              <label className="block text-xs font-medium leading-normal text-slate-600 mb-1" title="CLASSIFICATION OF PAYEE/SUPPLIER (N/A, INDIVIDUAL OR CORP)">
+              <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5" title="CLASSIFICATION OF PAYEE/SUPPLIER (N/A, INDIVIDUAL OR CORP)">
                 CLASSIFICATION
               </label>
               <select
                 value={payeeClassification}
                 onChange={(e) => setPayeeClassification(e.target.value as PayeeClassification)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold leading-normal text-slate-900 focus:border-blue-600 focus:outline-none"
+                className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold leading-normal text-slate-900 focus:border-blue-600 focus:outline-none"
               >
                 <option value="N/A">N/A</option>
                 <option value="INDIVIDUAL">INDIVIDUAL</option>
@@ -1183,21 +1185,21 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
           {/* BRANCH / TRADE NAME */}
           <div className="sm:col-span-1 lg:col-span-4">
-            <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">
-              BRANCH/ TRADE NAME
+            <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
+              BRANCH / TRADE NAME
             </label>
             <input
               type="text"
               autoComplete="off"
               value={branchTradeName}
               onChange={(e) => setBranchTradeName(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+              className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
             />
           </div>
 
           {/* ADDRESS 1: BARANGAY / MUNICIPALITY */}
           <div className="sm:col-span-1 lg:col-span-4">
-            <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">
+            <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
               ADDRESS 1 (BARANGAY / MUNICIPALITY)
             </label>
             <input
@@ -1205,13 +1207,13 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
               autoComplete="off"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+              className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
             />
           </div>
 
           {/* ADDRESS 2: CITY / DISTRICT */}
           <div className="sm:col-span-1 lg:col-span-4">
-            <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">
+            <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
               ADDRESS 2 (CITY / DISTRICT)
             </label>
             <input
@@ -1219,7 +1221,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
               autoComplete="off"
               value={address2}
               onChange={(e) => setAddress2(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+              className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
             />
           </div>
 
@@ -1227,7 +1229,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
           {mode === 'PURCHASES' && (
             <>
               <div className="sm:col-span-1 lg:col-span-4">
-                <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">
+                <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
                   SUPPORTING DOCS
                 </label>
                 <input
@@ -1235,12 +1237,12 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                   autoComplete="off"
                   value={supportingDocs}
                   onChange={(e) => setSupportingDocs(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none"
+                  className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                 />
               </div>
 
               <div className="sm:col-span-1 lg:col-span-4">
-                <label className="block text-xs font-medium leading-normal text-slate-600 mb-1">
+                <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
                   REFERENCE NO.
                 </label>
                 <input
@@ -1248,21 +1250,21 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                   autoComplete="off"
                   value={referenceNo}
                   onChange={(e) => setReferenceNo(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                 />
               </div>
 
               <div className="sm:col-span-1 lg:col-span-4">
-                <label className="block text-xs font-medium leading-normal text-slate-600 mb-1" title="WITHHOLDING AGENT (YES OR NO)">
+                <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5" title="WITHHOLDING AGENT (YES OR NO)">
                   WITHHOLDING AGENT
                 </label>
-                <div className="grid grid-cols-2 rounded-lg border border-slate-300 bg-slate-50 p-0.5">
+                <div className="grid h-10 sm:h-9 grid-cols-2 rounded-lg border border-slate-300 bg-slate-50 p-0.5">
                   {(['YES', 'NO'] as const).map((yn) => (
                     <button
                       key={yn}
                       type="button"
                       onClick={() => handleWithholdingAgentChange(yn)}
-                      className={`inline-flex items-center justify-center rounded-md py-1.5 text-xs font-semibold leading-normal transition-colors cursor-pointer ${
+                      className={`inline-flex h-full items-center justify-center rounded-md text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                         withholdingAgent === yn
                           ? yn === 'YES'
                             ? 'bg-blue-700 text-white'
@@ -1281,8 +1283,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
         {/* Line Items */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               {entryType === 'SPLIT'
                 ? `Split Invoice Breakdown (${lines.length} of 3 lines)`
                 : 'Transaction Amounts & Tax Computation'}
@@ -1291,10 +1293,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
               <button
                 type="button"
                 onClick={handleAddSplitLine}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
               >
-                <Plus className="h-3.5 w-3.5" />
-                Add Breakdown Line
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                <span>Add Breakdown Line</span>
               </button>
             )}
           </div>
@@ -1327,10 +1329,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
               return (
                 <div
                   key={ln.key}
-                  className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3"
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3.5"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                    <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
                       {entryType === 'SPLIT' && (
                         <span className="text-xs font-semibold text-slate-500">
                           Line {idx + 1}
@@ -1338,13 +1340,17 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                       )}
 
                       {/* Category Selector */}
-                      <div className="inline-flex flex-wrap max-w-full rounded-md border border-slate-300 bg-white p-0.5">
+                      <div
+                        className={`grid w-full sm:w-auto sm:inline-flex rounded-lg border border-slate-300 bg-white p-0.5 h-10 sm:h-9 ${
+                          categoryOptions.length === 4 ? 'grid-cols-4' : 'grid-cols-3'
+                        }`}
+                      >
                         {categoryOptions.map((cat) => (
                           <button
                             key={cat}
                             type="button"
                             onClick={() => updateLine(ln.key, { category: cat })}
-                            className={`inline-flex items-center justify-center rounded px-2.5 py-1 text-xs font-semibold leading-normal whitespace-nowrap transition-colors cursor-pointer ${
+                            className={`inline-flex h-full items-center justify-center rounded-md px-2 sm:px-3 text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                               ln.category === cat
                                 ? 'bg-blue-600 text-white'
                                 : 'text-slate-600 hover:text-slate-900'
@@ -1356,21 +1362,21 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                       </div>
 
                       {mode === 'SALES' && privateOrGovt === 'GOVT' && (
-                        <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                        <label className="inline-flex h-8 items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
                           <input
                             type="checkbox"
                             checked={ln.applyGovtVat5}
                             onChange={(e) =>
                               updateLine(ln.key, { applyGovtVat5: e.target.checked })
                             }
-                            className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600"
                           />
-                          Apply 5% Gov&apos;t Withholding VAT
+                          <span>Apply 5% Gov&apos;t Withholding VAT</span>
                         </label>
                       )}
 
                       {mode === 'PURCHASES' && (
-                        <span className="text-xs text-slate-500">
+                        <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
                           {withholdingAgent === 'YES' && ln.category !== 'N/A'
                             ? `Withholding ${activeEwtRateLabel} active`
                             : 'No EWT withheld'}
@@ -1378,14 +1384,14 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between sm:justify-end gap-2">
                       <label
                         title={
                           mode === 'PURCHASES'
                             ? 'Backward formula: add VAT + TOTAL to compute REAL AMOUNT, then deduct NON-VAT for GROSS AMOUNT'
                             : 'Manually edit computed VAT and withholding fields'
                         }
-                        className={`inline-flex items-center gap-1.5 text-xs cursor-pointer ${
+                        className={`inline-flex h-8 items-center gap-1.5 text-xs cursor-pointer select-none ${
                           mode === 'PURCHASES' && (ln.manualOverride || !autoCalcEnabled)
                             ? 'font-semibold text-amber-800'
                             : 'text-slate-600'
@@ -1396,11 +1402,11 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           checked={ln.manualOverride || !autoCalcEnabled}
                           disabled={!autoCalcEnabled}
                           onChange={(e) => handleToggleLineManualOverride(ln.key, e.target.checked)}
-                          className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600"
+                          className="h-4 w-4 rounded border-slate-300 text-amber-600"
                         />
-                        <span>Manual Override</span>
+                        <span className="whitespace-nowrap">Manual Override</span>
                         {mode === 'PURCHASES' && (ln.manualOverride || !autoCalcEnabled) && (
-                          <span className="text-[11px] font-medium text-amber-700">
+                          <span className="text-[11px] font-medium text-amber-700 whitespace-nowrap">
                             (VAT + TOTAL → Real)
                           </span>
                         )}
@@ -1410,8 +1416,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         <button
                           type="button"
                           onClick={() => handleRemoveSplitLine(ln.key)}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           title="Remove breakdown line"
+                          aria-label="Remove breakdown line"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1421,9 +1428,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
                   {/* PURCHASES Particular & Account Title */}
                   {mode === 'PURCHASES' && (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 items-end">
                       <div>
-                        <label className="block text-[11px] font-semibold text-amber-900 mb-1">
+                        <label className="flex min-h-[22px] items-center text-[11px] font-semibold uppercase tracking-wide text-amber-900 mb-1.5">
                           PARTICULAR
                         </label>
                         <input
@@ -1431,15 +1438,15 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           autoComplete="off"
                           value={ln.particular}
                           onChange={(e) => updateLine(ln.key, { particular: e.target.value })}
-                          className="w-full rounded-lg border border-amber-300 bg-amber-50/40 px-3 py-1.5 text-xs text-slate-900 uppercase focus:border-blue-600 focus:bg-white focus:outline-none"
+                          className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-amber-50/40 px-3 text-xs text-slate-900 uppercase focus:border-blue-600 focus:bg-white focus:outline-none"
                         />
                       </div>
                       <div className="relative" ref={openAccountDropdownKey === ln.key ? accountDropdownRef : undefined}>
-                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                          <label className="block text-[11px] font-semibold leading-normal text-amber-900">
+                        <div className="flex min-h-[22px] flex-wrap items-center justify-between gap-2 mb-1.5">
+                          <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-amber-900">
                             ACCOUNT TITLE
                           </label>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2.5">
                             {ln.accountTitle.trim() &&
                               !accountTitles.includes(ln.accountTitle.trim().toUpperCase()) && (
                                 <button
@@ -1477,7 +1484,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                               setOpenAccountDropdownKey(ln.key);
                             }}
                             placeholder="SELECT OR TYPE ACCOUNT TITLE"
-                            className="w-full rounded-lg border border-amber-300 bg-amber-50/40 pl-3 pr-8 py-1.5 text-xs leading-normal text-slate-900 uppercase focus:border-blue-600 focus:bg-white focus:outline-none"
+                            className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-amber-50/40 pl-3 pr-8 text-xs leading-normal text-slate-900 uppercase focus:border-blue-600 focus:bg-white focus:outline-none"
                           />
                           <button
                             type="button"
@@ -1486,7 +1493,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                               setOpenAccountDropdownKey((prev) => (prev === ln.key ? null : ln.key))
                             }
                             aria-label="Toggle account title list"
-                            className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer"
                           >
                             <ChevronDown className="h-3.5 w-3.5" />
                           </button>
@@ -1514,7 +1521,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                                           updateLine(ln.key, { accountTitle: title });
                                           setOpenAccountDropdownKey(null);
                                         }}
-                                        className={`flex w-full items-center justify-between border-b border-slate-100 px-3 py-1.5 text-left text-xs leading-normal last:border-b-0 hover:bg-amber-50 cursor-pointer ${
+                                        className={`flex w-full items-center justify-between border-b border-slate-100 px-3 py-2 text-left text-xs leading-normal last:border-b-0 hover:bg-amber-50 cursor-pointer ${
                                           ln.accountTitle.trim().toUpperCase() === title
                                             ? 'bg-amber-50/70 font-semibold text-slate-900'
                                             : 'text-slate-800'
@@ -1559,7 +1566,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                       <div className="col-span-2 sm:col-span-1">
                         <label
                           title="Helper calculation field only (not exported to Excel / XLSX) · Supports =5+5 formulas"
-                          className="block text-[11px] font-semibold leading-normal text-blue-800 mb-1"
+                          className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-blue-800 mb-1.5"
                         >
                           REAL AMOUNT
                         </label>
@@ -1567,85 +1574,95 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           ref={idx === 0 ? amountInputRef : undefined}
                           type="text"
                           inputMode="decimal"
+                          autoComplete="off"
+                          spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawRealAmount ?? ''}
                           onChange={(e) => handleRealAmountChange(ln, e.target.value)}
                           onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleRealAmountChange(ln, v))}
                           onBlur={(e) => handleFormulaBlur(e, (v) => handleRealAmountChange(ln, v))}
                           placeholder="0.00 or =5+5"
-                          className="w-full rounded-lg border border-blue-300 bg-blue-50/40 px-2.5 py-1.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                          className="h-10 sm:h-9 w-full rounded-lg border border-blue-300 bg-blue-50/40 px-2.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                         />
                       </div>
                     )}
 
-                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'col-span-2 sm:col-span-2 lg:col-span-2'}>
-                      <label className="block text-[11px] font-medium leading-normal text-slate-600 mb-1">
-                        NON-VAT / VAT EXEMPT
+                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'col-span-1 sm:col-span-2 lg:col-span-2'}>
+                      <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
+                        NON-VAT / EXEMPT
                       </label>
                       <input
                         ref={mode === 'SALES' && idx === 0 ? amountInputRef : undefined}
                         type="text"
                         inputMode="decimal"
+                        autoComplete="off"
+                        spellCheck={false}
                         title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                         value={ln.rawNonVat}
                         onChange={(e) => handleNonVatChange(ln, e.target.value)}
                         onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleNonVatChange(ln, v))}
                         onBlur={(e) => handleFormulaBlur(e, (v) => handleNonVatChange(ln, v))}
                         placeholder="0.00"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                        className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                       />
                     </div>
 
-                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'col-span-2 sm:col-span-2 lg:col-span-2'}>
-                      <label className="block text-[11px] font-medium leading-normal text-slate-600 mb-1">
+                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'col-span-1 sm:col-span-2 lg:col-span-2'}>
+                      <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
                         GROSS AMOUNT
                       </label>
                       <input
                         type="text"
                         inputMode="decimal"
+                        autoComplete="off"
+                        spellCheck={false}
                         title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                         value={ln.rawAmount}
                         onChange={(e) => handleGrossAmountChange(ln, e.target.value)}
                         onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleGrossAmountChange(ln, v))}
                         onBlur={(e) => handleFormulaBlur(e, (v) => handleGrossAmountChange(ln, v))}
                         placeholder="0.00"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                        className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                       />
                     </div>
 
                     {/* NET OF VAT */}
-                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'lg:col-span-1'}>
-                      <label className="block text-[11px] font-medium leading-normal text-slate-500 mb-1">
+                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'col-span-1 lg:col-span-1'}>
+                      <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                         NET OF VAT
                       </label>
                       {ln.manualOverride || !autoCalcEnabled ? (
                         <input
                           type="text"
                           inputMode="decimal"
+                          autoComplete="off"
+                          spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawNetOfVat ?? formatPlainInput(ln.netOfVat)}
                           onChange={(e) => handleNetOfVatChange(ln, e.target.value)}
                           onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleNetOfVatChange(ln, v))}
                           onBlur={(e) => handleFormulaBlur(e, (v) => handleNetOfVatChange(ln, v))}
                           placeholder="-"
-                          className="min-h-[34px] w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-right text-xs leading-normal tabular-nums-mono"
+                          className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono"
                         />
                       ) : (
-                        <div className="min-h-[34px] flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
+                        <div className="h-10 sm:h-9 flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
                           {formatAccounting(ln.netOfVat)}
                         </div>
                       )}
                     </div>
 
                     {/* VAT */}
-                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'lg:col-span-1'}>
-                      <label className="block text-[11px] font-medium leading-normal text-slate-500 mb-1">
+                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'col-span-1 lg:col-span-1'}>
+                      <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                         VAT (12%)
                       </label>
                       {ln.manualOverride || !autoCalcEnabled ? (
                         <input
                           type="text"
                           inputMode="decimal"
+                          autoComplete="off"
+                          spellCheck={false}
                           title={
                             mode === 'PURCHASES'
                               ? 'Backward formula: NET = VAT / 0.12, GROSS = NET + VAT, TOTAL = NON-VAT + NET, REAL AMOUNT = VAT + TOTAL · Supports =5+5'
@@ -1656,58 +1673,62 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleVatChange(ln, v))}
                           onBlur={(e) => handleFormulaBlur(e, (v) => handleVatChange(ln, v))}
                           placeholder="-"
-                          className="min-h-[34px] w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-right text-xs leading-normal tabular-nums-mono"
+                          className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono"
                         />
                       ) : (
-                        <div className="min-h-[34px] flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
+                        <div className="h-10 sm:h-9 flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
                           {formatAccounting(ln.vat)}
                         </div>
                       )}
                     </div>
 
                     {/* TOTAL */}
-                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'lg:col-span-2'}>
-                      <label className="block text-[11px] font-medium leading-normal text-slate-500 mb-1">
+                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'col-span-1 sm:col-span-2 lg:col-span-2'}>
+                      <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                         TOTAL
                       </label>
                       {ln.manualOverride || !autoCalcEnabled ? (
                         <input
                           type="text"
                           inputMode="decimal"
+                          autoComplete="off"
+                          spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawTotal ?? formatPlainInput(ln.total)}
                           onChange={(e) => handleTotalChange(ln, e.target.value)}
                           onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleTotalChange(ln, v))}
                           onBlur={(e) => handleFormulaBlur(e, (v) => handleTotalChange(ln, v))}
                           placeholder="-"
-                          className="min-h-[34px] w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-right text-xs leading-normal tabular-nums-mono font-semibold"
+                          className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono font-semibold"
                         />
                       ) : (
-                        <div className="min-h-[34px] flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900">
+                        <div className="h-10 sm:h-9 flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900">
                           {formatAccounting(ln.total)}
                         </div>
                       )}
                     </div>
 
                     {/* EWT (1% / 2% / 5%) */}
-                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'lg:col-span-1'}>
-                      <label className="block text-[11px] font-medium leading-normal text-slate-500 mb-1">
+                    <div className={mode === 'PURCHASES' ? 'col-span-1' : 'col-span-1 lg:col-span-1'}>
+                      <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                         EWT ({activeEwtRateLabel})
                       </label>
                       {ln.manualOverride || !autoCalcEnabled ? (
                         <input
                           type="text"
                           inputMode="decimal"
+                          autoComplete="off"
+                          spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawEwt ?? formatPlainInput(getActiveEwtAmount(ln))}
                           onChange={(e) => handleEwtChange(ln, e.target.value)}
                           onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleEwtChange(ln, v))}
                           onBlur={(e) => handleFormulaBlur(e, (v) => handleEwtChange(ln, v))}
                           placeholder="-"
-                          className="min-h-[34px] w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-right text-xs leading-normal tabular-nums-mono"
+                          className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono"
                         />
                       ) : (
-                        <div className="min-h-[34px] flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
+                        <div className="h-10 sm:h-9 flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
                           {formatAccounting(getActiveEwtAmount(ln))}
                         </div>
                       )}
@@ -1716,10 +1737,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                     {/* NET PAYABLE READOUT IN PURCHASES */}
                     {mode === 'PURCHASES' && (
                       <div className="col-span-1">
-                        <label className="block text-[11px] font-medium leading-normal text-slate-500 mb-1">
+                        <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                           NET PAYABLE
                         </label>
-                        <div className="min-h-[34px] flex items-center justify-end rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900">
+                        <div className="h-10 sm:h-9 flex items-center justify-end rounded-lg border border-slate-200 bg-slate-100 px-2.5 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900">
                           {formatAccounting(expectedActual)}
                         </div>
                       </div>
@@ -1728,32 +1749,34 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                     {/* SALES-only: WHT VAT (5%) & ACTUAL */}
                     {mode === 'SALES' && (
                       <>
-                        <div>
-                          <label className="block text-[11px] font-medium leading-normal text-slate-500 mb-1">
+                        <div className="col-span-1 lg:col-span-1">
+                          <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                             WHT VAT (5%)
                           </label>
                           {ln.manualOverride || !autoCalcEnabled ? (
                             <input
                               type="text"
                               inputMode="decimal"
+                              autoComplete="off"
+                              spellCheck={false}
                               title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                               value={ln.rawWtVat5 ?? formatPlainInput(ln.wtVat5)}
                               onChange={(e) => handleWtVat5Change(ln, e.target.value)}
                               onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleWtVat5Change(ln, v))}
                               onBlur={(e) => handleFormulaBlur(e, (v) => handleWtVat5Change(ln, v))}
                               placeholder="-"
-                              className="min-h-[34px] w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-right text-xs leading-normal tabular-nums-mono"
+                              className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono"
                             />
                           ) : (
-                            <div className="min-h-[34px] flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
+                            <div className="h-10 sm:h-9 flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
                               {formatAccounting(ln.wtVat5)}
                             </div>
                           )}
                         </div>
 
-                        <div className="col-span-2">
-                          <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-                            <label className="block text-[11px] font-medium leading-normal text-slate-600">
+                        <div className="col-span-2 sm:col-span-4 lg:col-span-2">
+                          <div className="flex min-h-[20px] flex-wrap items-center justify-between gap-1 mb-1.5">
+                            <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600">
                               ACTUAL
                             </label>
                             <button
@@ -1764,12 +1787,14 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                               title="Set ACTUAL = TOTAL - Total Withholding Taxes"
                             >
                               <Calculator className="h-3 w-3 shrink-0" />
-                              <span>Compute Expected ({formatAccounting(expectedActual)})</span>
+                              <span>Expected ({formatAccounting(expectedActual)})</span>
                             </button>
                           </div>
                           <input
                             type="text"
                             inputMode="decimal"
+                            autoComplete="off"
+                            spellCheck={false}
                             title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                             value={ln.rawActual}
                             onChange={(e) => updateLine(ln.key, { rawActual: e.target.value })}
@@ -1780,7 +1805,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                               handleFormulaBlur(e, (v) => updateLine(ln.key, { rawActual: v }))
                             }
                             placeholder="Leave blank if uncollected"
-                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                            className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                           />
                         </div>
                       </>
@@ -1795,7 +1820,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         value={ln.remarks}
                         onChange={(e) => updateLine(ln.key, { remarks: e.target.value })}
                         placeholder="Remarks (e.g., SI # / OR # / 2307 reference)"
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs leading-normal text-slate-800 focus:border-blue-600 focus:outline-none"
+                        className="h-10 sm:h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs leading-normal text-slate-800 focus:border-blue-600 focus:outline-none"
                       />
                     </div>
                   )}
@@ -1811,23 +1836,23 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="text-xs leading-normal text-slate-500">
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
+          <div className="text-xs leading-normal text-slate-500 text-center sm:text-left">
             Press <kbd className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">Enter</kbd> to save quickly · Zero values export as <code className="font-mono">-</code>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2.5 w-full sm:w-auto">
             {!editingRow && (
               <button
                 type="button"
                 onClick={resetFormAfterSave}
-                className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                className="inline-flex h-11 sm:h-9 w-full sm:w-auto items-center justify-center rounded-xl sm:rounded-lg border border-slate-300 bg-white px-4 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
               >
                 Clear Fields
               </button>
             )}
             <button
               type="submit"
-              className="inline-flex items-center gap-2 rounded-xl bg-[#18181B] px-4 py-2 text-xs font-semibold leading-normal text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex h-11 sm:h-9 w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
               <span>
@@ -1844,9 +1869,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
       {/* Account Title List Manager Modal */}
       {showAccountListModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 sm:px-5 py-3.5">
               <div className="min-w-0 flex-1">
                 <h3 className="font-display text-sm font-semibold leading-snug text-slate-900">
                   Account Title List ({accountTitles.length})
@@ -1858,13 +1883,14 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAccountListModal(false)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer shrink-0"
+                aria-label="Close account title list"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+            <div className="p-4 sm:p-5 space-y-4 max-h-[75vh] overflow-y-auto">
               {/* Quick single add */}
               <div className="flex gap-2">
                 <input
@@ -1885,7 +1911,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                     }
                   }}
                   placeholder="Add single account title (e.g. SALARIES & WAGES)"
-                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 uppercase focus:border-blue-600 focus:outline-none"
+                  className="h-10 sm:h-9 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 uppercase focus:border-blue-600 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -1899,16 +1925,16 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                     });
                     setNewAccountInput('');
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 cursor-pointer"
+                  className="inline-flex h-10 sm:h-9 items-center justify-center gap-1 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap cursor-pointer"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span>Add</span>
                 </button>
               </div>
 
               {/* Bulk paste / edit list */}
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="text-xs font-medium text-slate-700">
                     Paste or Edit Full List (one per line or comma-separated)
                   </label>
@@ -1917,7 +1943,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                     onClick={() => {
                       setBulkAccountInput(DEFAULT_ACCOUNT_TITLES.join('\n'));
                     }}
-                    className="text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 whitespace-nowrap cursor-pointer"
                   >
                     Load Defaults
                   </button>
@@ -1929,18 +1955,18 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                   placeholder={'COST OF GOODS SOLD\nFUEL & OIL\nUTILITIES EXPENSE\nRENT EXPENSE'}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 uppercase font-mono leading-relaxed focus:border-blue-600 focus:outline-none"
                 />
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="mt-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       onUpdateAccountTitles([]);
                       setBulkAccountInput('');
                     }}
-                    className="text-xs font-medium text-red-600 hover:text-red-800 cursor-pointer"
+                    className="inline-flex h-9 items-center justify-center sm:justify-start text-xs font-medium text-red-600 hover:text-red-800 cursor-pointer"
                   >
                     Clear All
                   </button>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -1949,7 +1975,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         onUpdateAccountTitles(Array.from(new Set([...accountTitles, ...incoming])));
                         setShowAccountListModal(false);
                       }}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      className="inline-flex h-10 sm:h-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                     >
                       Append to List
                     </button>
@@ -1960,7 +1986,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         onUpdateAccountTitles(nextList);
                         setShowAccountListModal(false);
                       }}
-                      className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+                      className="inline-flex h-10 sm:h-9 items-center justify-center rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
                     >
                       Save List ({parseAccountTitleLines(bulkAccountInput).length})
                     </button>

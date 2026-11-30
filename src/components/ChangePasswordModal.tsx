@@ -103,7 +103,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             <label className="block text-xs font-semibold leading-normal text-slate-700">
               Current Password
             </label>
-            <div className="relative mt-1">
+            <div className="relative mt-1.5">
               <input
                 type={showCurrent ? 'text' : 'password'}
                 required
@@ -111,13 +111,13 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 placeholder="Enter current password..."
-                className="w-full rounded-xl border border-slate-300 py-2 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                className="h-10 sm:h-9 w-full rounded-xl border border-slate-300 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setShowCurrent((v) => !v)}
                 aria-label={showCurrent ? 'Hide current password' : 'Show current password'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
               >
                 {showCurrent ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
@@ -128,7 +128,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             <label className="block text-xs font-semibold leading-normal text-slate-700">
               New Password
             </label>
-            <div className="relative mt-1">
+            <div className="relative mt-1.5">
               <input
                 type={showNew ? 'text' : 'password'}
                 required
@@ -137,13 +137,13 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Minimum 8 characters..."
-                className="w-full rounded-xl border border-slate-300 py-2 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                className="h-10 sm:h-9 w-full rounded-xl border border-slate-300 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setShowNew((v) => !v)}
                 aria-label={showNew ? 'Hide new password' : 'Show new password'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
               >
                 {showNew ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
@@ -162,22 +162,22 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Re-enter new password..."
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+              className="mt-1.5 h-10 sm:h-9 w-full rounded-xl border border-slate-300 px-3 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={resetAndClose}
-              className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex h-10 sm:h-9 w-full sm:w-auto items-center justify-center rounded-xl border border-slate-300 px-3.5 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center justify-center rounded-xl bg-[#18181B] px-4 py-1.5 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+              className="inline-flex h-10 sm:h-9 w-full sm:w-auto items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
             >
               {saving ? 'Updating...' : 'Update Password'}
             </button>

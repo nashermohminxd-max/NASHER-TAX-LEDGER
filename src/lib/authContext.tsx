@@ -1,4 +1,15 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import { auth as firebaseAuth, googleProvider, isFirebaseConfigured } from '@/lib/firebase';
+import {
+  migrateLocalPreviewDataToCloudIfEmpty,
+  resolveFirebaseUserProfile,
+} from '@/lib/firebaseStore';
 import {
   authenticatePreviewUser,
   fetchUserProfileById,
@@ -18,7 +29,9 @@ interface AuthContextValue {
   user: UserProfile | null;
   loading: boolean;
   isSupabaseMode: boolean;
+  isCloudSyncMode: boolean;
   signIn: (email: string, password: string) => Promise<UserProfile>;
+  signInWithGoogle: () => Promise<UserProfile>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -27,45 +40,96 @@ const PREVIEW_SESSION_KEY = 'nasher_portal_preview_session_user_id_v1';
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+function restorePreviewSessionUserSync(): string | null {
+  try {
+    const legacyId = localStorage.getItem(PREVIEW_SESSION_KEY);
+    if (legacyId) {
+      localStorage.removeItem(PREVIEW_SESSION_KEY);
+    }
+    return sessionStorage.getItem(PREVIEW_SESSION_KEY) ?? legacyId;
+  } catch {
+    return null;
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [isCloudSyncMode, setIsCloudSyncMode] = useState<boolean>(false);
+  const migratedAdminUidRef = useRef<string | null>(null);
+  const inFlightFirebaseHydrationsRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
 
-  const hydrateFromSupabase = useCallback(async (userId: string, fallbackEmail?: string, meta?: Record<string, unknown>) => {
-    const profile = await fetchUserProfileById(userId);
-    if (profile) {
+  const hydrateFromSupabase = useCallback(
+    async (userId: string, fallbackEmail?: string, meta?: Record<string, unknown>) => {
+      const profile = await fetchUserProfileById(userId);
+      if (profile) {
+        setActiveSessionUser(profile);
+        setUser(profile);
+        return profile;
+      }
+      // Least-privilege fallback if auth trigger hasn't settled yet: never trust client user_metadata for role or directory
+      const fallback: UserProfile = {
+        id: userId,
+        email: fallbackEmail ?? '',
+        fullName: typeof meta?.full_name === 'string' ? meta.full_name.slice(0, 160) : '',
+        role: 'client',
+        clientDirectoryId: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      setActiveSessionUser(fallback);
+      setUser(fallback);
+      return fallback;
+    },
+    []
+  );
+
+  const hydrateFromFirebase = useCallback(async (fbUser: FirebaseUser): Promise<UserProfile> => {
+    const existingPromise = inFlightFirebaseHydrationsRef.current.get(fbUser.uid);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const promise = (async () => {
+      const profile = await resolveFirebaseUserProfile(fbUser);
+      if (profile.role === 'admin' && migratedAdminUidRef.current !== fbUser.uid) {
+        migratedAdminUidRef.current = fbUser.uid;
+        try {
+          await migrateLocalPreviewDataToCloudIfEmpty(fbUser.uid);
+        } catch {
+          // Non-fatal if migration was already completed or offline
+        }
+      }
+      try {
+        sessionStorage.removeItem(PREVIEW_SESSION_KEY);
+        localStorage.removeItem(PREVIEW_SESSION_KEY);
+      } catch {
+        // ignore storage errors
+      }
       setActiveSessionUser(profile);
+      setIsCloudSyncMode(true);
       setUser(profile);
       return profile;
+    })();
+
+    inFlightFirebaseHydrationsRef.current.set(fbUser.uid, promise);
+    try {
+      return await promise;
+    } finally {
+      if (inFlightFirebaseHydrationsRef.current.get(fbUser.uid) === promise) {
+        inFlightFirebaseHydrationsRef.current.delete(fbUser.uid);
+      }
     }
-    // Least-privilege fallback if auth trigger hasn't settled yet: never trust client user_metadata for role or directory
-    const fallback: UserProfile = {
-      id: userId,
-      email: fallbackEmail ?? '',
-      fullName: typeof meta?.full_name === 'string' ? meta.full_name.slice(0, 160) : '',
-      role: 'client',
-      clientDirectoryId: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    setActiveSessionUser(fallback);
-    setUser(fallback);
-    return fallback;
   }, []);
 
   useEffect(() => {
     let mounted = true;
 
-    async function init() {
+    const restoreFallbackSession = async () => {
       if (!isSupabaseConfigured || !supabase) {
         let restoredUser: UserProfile | null = null;
         try {
-          // Migrate off persistent localStorage if an older session exists
-          const legacyId = localStorage.getItem(PREVIEW_SESSION_KEY);
-          if (legacyId) {
-            localStorage.removeItem(PREVIEW_SESSION_KEY);
-          }
-          const savedUserId = sessionStorage.getItem(PREVIEW_SESSION_KEY) ?? legacyId;
+          const savedUserId = restorePreviewSessionUserSync();
           if (savedUserId) {
             restoredUser = await fetchUserProfileById(savedUserId);
             if (restoredUser) {
@@ -80,7 +144,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           // ignore storage errors
         }
         if (mounted) {
-          if (restoredUser) setUser(restoredUser);
+          setIsCloudSyncMode(false);
+          setUser(restoredUser);
           setLoading(false);
         }
         return;
@@ -95,10 +160,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           sessionUser.user_metadata as Record<string, unknown>
         );
       }
-      if (mounted) setLoading(false);
+      if (mounted) {
+        setIsCloudSyncMode(false);
+        setLoading(false);
+      }
+    };
+
+    if (isFirebaseConfigured) {
+      const unsubFirebase = onAuthStateChanged(firebaseAuth, async (fbUser) => {
+        if (!mounted) return;
+        if (fbUser && fbUser.emailVerified) {
+          try {
+            await hydrateFromFirebase(fbUser);
+          } catch (err) {
+            console.error('Failed resolving cloud user profile:', err);
+          } finally {
+            if (mounted) setLoading(false);
+          }
+          return;
+        }
+        await restoreFallbackSession();
+      });
+
+      return () => {
+        mounted = false;
+        unsubFirebase();
+      };
     }
 
-    init();
+    void restoreFallbackSession();
 
     if (!isSupabaseConfigured || !supabase) {
       return () => {
@@ -124,7 +214,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       mounted = false;
       sub.subscription.unsubscribe();
     };
-  }, [hydrateFromSupabase]);
+  }, [hydrateFromFirebase, hydrateFromSupabase]);
+
+  const signInWithGoogle = useCallback(async (): Promise<UserProfile> => {
+    if (!isFirebaseConfigured) {
+      throw new Error('Firebase Cloud Sync is not configured.');
+    }
+    const cred = await signInWithPopup(firebaseAuth, googleProvider);
+    if (!cred.user.emailVerified) {
+      await firebaseSignOut(firebaseAuth);
+      throw new Error('Your Google account email must be verified for Cloud Sync.');
+    }
+    return hydrateFromFirebase(cred.user);
+  }, [hydrateFromFirebase]);
 
   const signIn = useCallback(
     async (email: string, password: string): Promise<UserProfile> => {
@@ -141,6 +243,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch {
           // ignore storage errors
         }
+        setIsCloudSyncMode(false);
         setActiveSessionUser(profile);
         setUser(profile);
         return profile;
@@ -164,6 +267,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       clearRateLimit(rlKey);
+      setIsCloudSyncMode(false);
       const profile = await hydrateFromSupabase(
         data.user.id,
         data.user.email,
@@ -179,27 +283,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOut = useCallback(async () => {
     setActiveSessionUser(null);
+    setIsCloudSyncMode(false);
+    migratedAdminUidRef.current = null;
+    try {
+      sessionStorage.removeItem(PREVIEW_SESSION_KEY);
+      localStorage.removeItem(PREVIEW_SESSION_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    if (isFirebaseConfigured && firebaseAuth.currentUser) {
+      await firebaseSignOut(firebaseAuth);
+    }
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut();
-    } else {
-      try {
-        sessionStorage.removeItem(PREVIEW_SESSION_KEY);
-        localStorage.removeItem(PREVIEW_SESSION_KEY);
-      } catch {
-        // ignore storage errors
-      }
     }
     setUser(null);
   }, []);
 
   const refreshProfile = useCallback(async () => {
     if (!user) return;
+    if (isFirebaseConfigured && firebaseAuth.currentUser?.emailVerified) {
+      await hydrateFromFirebase(firebaseAuth.currentUser);
+      return;
+    }
     const latest = await fetchUserProfileById(user.id);
     if (latest) {
       setActiveSessionUser(latest);
       setUser(latest);
     }
-  }, [user]);
+  }, [hydrateFromFirebase, user]);
 
   return (
     <AuthContext.Provider
@@ -207,7 +319,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         loading,
         isSupabaseMode: isSupabaseConfigured,
+        isCloudSyncMode,
         signIn,
+        signInWithGoogle,
         signOut,
         refreshProfile,
       }}

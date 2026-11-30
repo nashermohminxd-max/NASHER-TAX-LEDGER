@@ -6,6 +6,7 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  Cloud,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -18,6 +19,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  UserCircle2,
   Users,
   X,
 } from 'lucide-react';
@@ -29,6 +31,8 @@ import {
   type ExportLedgerScope,
 } from '@/components/ExportMonthModal';
 import { useAuth } from '@/lib/authContext';
+import { isFirebaseConfigured } from '@/lib/firebase';
+import { subscribeClientDirectoriesCloud } from '@/lib/firebaseStore';
 import {
   assignClientLoginCredentials,
   createClientDirectoryWithCredentials,
@@ -51,7 +55,7 @@ import {
 } from '@/utils/xlsxExport';
 
 export const AdminDashboardPage: React.FC = () => {
-  const { user, signOut, isSupabaseMode } = useAuth();
+  const { user, signOut, isSupabaseMode, isCloudSyncMode, signInWithGoogle } = useAuth();
   const navigate = useNavigate();
   const { clientId } = useParams<{ clientId?: string }>();
 
@@ -76,8 +80,9 @@ export const AdminDashboardPage: React.FC = () => {
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
-  const [includeSampleRows, setIncludeSampleRows] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [mobileSection, setMobileSection] = useState<'DIRECTORIES' | 'VAULT'>('DIRECTORIES');
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
 
   // Assign Login modal for existing client
   const [credTarget, setCredTarget] = useState<ClientDirectory | null>(null);
@@ -99,6 +104,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [exportSalesRows, setExportSalesRows] = useState<LedgerRow[]>([]);
   const [exportPurchasesRows, setExportPurchasesRows] = useState<LedgerRow[]>([]);
   const [exportLoading, setExportLoading] = useState(false);
+  const [cloudConnecting, setCloudConnecting] = useState(false);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -204,8 +210,39 @@ export const AdminDashboardPage: React.FC = () => {
   }, [showToast]);
 
   useEffect(() => {
+    if (isCloudSyncMode && user && !clientId) {
+      setLoading(true);
+      const unsub = subscribeClientDirectoriesCloud(user, (dirs) => {
+        setDirectories(dirs);
+        setLoading(false);
+        void listVaultFiles()
+          .then((files) => setVaultFiles(files))
+          .catch(() => undefined);
+      });
+      return () => unsub();
+    }
     void loadMasterData();
-  }, [loadMasterData]);
+    return undefined;
+  }, [clientId, isCloudSyncMode, loadMasterData, user]);
+
+  const handleConnectCloudSync = async () => {
+    setCloudConnecting(true);
+    try {
+      const profile = await signInWithGoogle();
+      if (profile.role !== 'admin') {
+        navigate('/client', { replace: true });
+      } else {
+        showToast('Cloud Sync connected via Google. Data now syncs across devices.');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to connect Google Cloud Sync.';
+      if (!msg.includes('popup-closed-by-user')) {
+        showToast(msg, 'error');
+      }
+    } finally {
+      setCloudConnecting(false);
+    }
+  };
 
   useEffect(() => {
     if (!clientId) {
@@ -265,9 +302,10 @@ export const AdminDashboardPage: React.FC = () => {
         assignLogin,
         email: newEmail,
         password: newPassword,
-        includeSampleRows,
       });
-      setDirectories((prev) => [directory, ...prev]);
+      setDirectories((prev) =>
+        prev.some((d) => d.id === directory.id) ? prev : [directory, ...prev]
+      );
       setShowCreateModal(false);
       setNewCompany('');
       setNewTradeName('');
@@ -370,20 +408,20 @@ export const AdminDashboardPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-[#DCEBFB] via-[#EEF5FC] to-[#F8FBFF] text-slate-900 flex flex-col lg:flex-row">
-      {/* Minimalist Frosted Admin Sidebar */}
-      <aside className="w-full lg:w-64 lg:shrink-0 bg-white/75 backdrop-blur-2xl text-slate-800 border-b lg:border-b-0 lg:border-r border-white/90 flex flex-col">
+      {/* Desktop Frosted Admin Sidebar */}
+      <aside className="hidden lg:flex w-64 shrink-0 bg-white/75 backdrop-blur-2xl text-slate-800 border-r border-white/90 flex-col">
         <div className="px-5 py-4 border-b border-slate-200/70">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
             <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs">
               <img
-                src="/assets/aistudio/image_1a4227c8.png"
+                src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
                 alt="NPB CPA"
                 referrerPolicy="no-referrer"
                 className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
               />
             </div>
-            <div className="min-w-0 flex-1 flex flex-col justify-center text-center">
-              <span className="block font-display text-sm font-extrabold tracking-tight leading-snug text-slate-900">
+            <div className="min-w-0 flex-1 text-left">
+              <span className="block font-display text-sm font-extrabold tracking-tight leading-snug text-slate-900 truncate">
                 NPB LEDGER
               </span>
               <span className="block text-[11px] font-medium leading-normal text-[#0B4DA2]">
@@ -393,193 +431,363 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <nav className="flex lg:flex-col gap-1 overflow-x-auto p-3 flex-1">
-          <div
-            className="flex items-center justify-between gap-2 rounded-xl bg-[#E7F0FC] px-3 py-2.5 text-xs font-semibold text-[#0B4DA2] whitespace-nowrap shrink-0"
-          >
-            <span className="flex items-center gap-2.5">
+        <nav className="flex flex-col gap-1 p-3 flex-1">
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#E7F0FC] px-3 py-2.5 text-xs font-semibold text-[#0B4DA2] whitespace-nowrap">
+            <span className="inline-flex items-center gap-2.5">
               <Users className="h-4 w-4 shrink-0" />
-              Client Directories
+              <span>Client Directories</span>
             </span>
-            <span className="rounded-md bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#0B4DA2]">
+            <span className="rounded-md bg-white px-1.5 py-0.5 tabular-nums-mono text-[10px] font-bold text-[#0B4DA2]">
               {directories.length}
             </span>
           </div>
         </nav>
 
-        <div className="hidden lg:block border-t border-slate-200/70 p-4 space-y-2.5">
+        <div className="border-t border-slate-200/70 p-4 space-y-2.5">
           <div className="min-w-0 text-[11px] leading-normal text-slate-500">
             <div className="font-semibold text-slate-800 truncate leading-normal" title={user?.email}>
               {user?.email}
             </div>
-            <div className="text-[10px] font-medium leading-normal text-[#0B4DA2]">
-              {isSupabaseMode ? 'Cloud Session' : 'Preview Admin'}
+            <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium leading-normal text-[#0B4DA2]">
+              {isCloudSyncMode ? (
+                <>
+                  <Cloud className="h-3 w-3 shrink-0" />
+                  <span>Cloud Sync Active</span>
+                </>
+              ) : isSupabaseMode ? (
+                'Cloud Session'
+              ) : (
+                'Preview Admin (Local Only)'
+              )}
             </div>
           </div>
-          {user && (
+          {!isCloudSyncMode && !isSupabaseMode && isFirebaseConfigured && (
+            <button
+              type="button"
+              disabled={cloudConnecting}
+              onClick={() => void handleConnectCloudSync()}
+              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-3 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {cloudConnecting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="whitespace-nowrap">
+                {cloudConnecting ? 'Connecting...' : 'Connect Cloud Sync'}
+              </span>
+            </button>
+          )}
+          {user && !isCloudSyncMode && (
             <button
               type="button"
               onClick={() => setShowChangePassword(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 py-2 text-xs font-medium leading-normal text-slate-700 hover:bg-white hover:text-[#0B4DA2] transition-colors cursor-pointer"
+              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-white hover:text-[#0B4DA2] transition-colors cursor-pointer"
             >
               <KeyRound className="h-3.5 w-3.5 shrink-0" />
-              <span>Change Password</span>
+              <span className="whitespace-nowrap">Change Password</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => void signOut()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 py-2 text-xs font-medium leading-normal text-slate-700 hover:bg-white hover:text-slate-900 transition-colors cursor-pointer"
+            className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-white hover:text-slate-900 transition-colors cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5 shrink-0" />
-            <span>Sign Out</span>
+            <span className="whitespace-nowrap">Sign Out</span>
           </button>
         </div>
       </aside>
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 border-b border-white/90 bg-white/70 backdrop-blur-2xl px-4 py-3.5 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <h1 className="font-display text-base font-bold leading-snug text-slate-900">
-                Master Client Directory
-              </h1>
-              <p className="text-xs leading-normal text-slate-500 break-words">
-                Manage isolated taxpayer directories, client credentials, and workbook vaults.
-              </p>
+        <header className="sticky top-0 z-30 border-b border-white/90 bg-white/80 backdrop-blur-2xl px-4 py-3 sm:px-6 sm:py-3.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs lg:hidden">
+                <img
+                  src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
+                  alt="NPB CPA"
+                  referrerPolicy="no-referrer"
+                  className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h1 className="font-display text-sm sm:text-base font-bold leading-snug text-slate-900 truncate">
+                  Master Client Directory
+                </h1>
+                <p className="hidden sm:block text-xs leading-normal text-slate-500 truncate">
+                  Manage isolated taxpayer directories, client credentials, and workbook vaults.
+                </p>
+                <p className="sm:hidden text-[11px] font-medium leading-normal text-[#0B4DA2] truncate">
+                  {isCloudSyncMode ? 'NPB Admin · Cloud Sync' : 'NPB Admin Console'}
+                </p>
+              </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowCreateModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181B] px-4 py-2 text-xs font-semibold leading-normal text-white shadow-2xs hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-3 sm:px-4 text-xs font-semibold leading-normal text-white shadow-2xs hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FolderPlus className="h-3.5 w-3.5 shrink-0" />
-                <span>New Client Directory</span>
-              </button>
-              {user && (
-                <button
-                  type="button"
-                  onClick={() => setShowChangePassword(true)}
-                  aria-label="Change Password"
-                  title="Change Password"
-                  className="lg:hidden inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs font-semibold leading-normal text-slate-700 shrink-0"
-                >
-                  <KeyRound className="h-3.5 w-3.5 shrink-0" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void signOut()}
-                aria-label="Sign Out"
-                className="lg:hidden inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs font-semibold leading-normal text-slate-700 shrink-0"
-              >
-                <LogOut className="h-3.5 w-3.5 shrink-0" />
+                <span className="sm:hidden">New Client</span>
+                <span className="hidden sm:inline">New Client Directory</span>
               </button>
             </div>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 space-y-5 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 pb-24 sm:p-6 lg:pb-6 space-y-4 sm:space-y-5 max-w-[1440px] w-full mx-auto min-w-0">
           {/* Minimalist KPI Cards */}
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-3.5">
+            <div className="flex flex-col justify-between rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500">
                 Registered Clients
               </div>
-              <div className="mt-1 font-mono text-2xl font-bold text-slate-900">
+              <div className="mt-1.5 tabular-nums-mono text-xl sm:text-2xl font-bold leading-tight text-slate-900">
                 {directories.length}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                {directories.filter((d) => d.assignedEmail).length} with active login credentials
+              <div className="mt-1.5 text-[11px] leading-snug text-slate-500">
+                {directories.filter((d) => d.assignedEmail).length} with active login
               </div>
             </div>
 
-            <div className="rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                Tax Classification Split
+            <div className="flex flex-col justify-between rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500">
+                Tax Classification
               </div>
-              <div className="mt-1 font-mono text-2xl font-bold text-slate-900">
+              <div className="mt-1.5 tabular-nums-mono text-lg sm:text-2xl font-bold leading-tight text-slate-900">
                 {directories.filter((d) => d.taxClassification === 'VAT').length} VAT /{' '}
                 {directories.filter((d) => d.taxClassification === 'NON_VAT').length} Non-VAT
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">BIR 12% VAT & Percentage Tax</div>
+              <div className="mt-1.5 text-[11px] leading-snug text-slate-500">
+                BIR 12% VAT &amp; Percentage Tax
+              </div>
             </div>
 
-            <div className="rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            <div className="flex flex-col justify-between rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500">
                 Vault Workbooks
               </div>
-              <div className="mt-1 font-mono text-2xl font-bold text-slate-900">
+              <div className="mt-1.5 tabular-nums-mono text-xl sm:text-2xl font-bold leading-tight text-slate-900">
                 {vaultFiles.length}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                Direct-to-cloud .xlsx files stored
+              <div className="mt-1.5 text-[11px] leading-snug text-slate-500">
+                Consolidated .xlsx stored
               </div>
             </div>
 
-            <div className="rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-xl p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.12)]">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#0B4DA2]">
-                Total Vault Storage
+            <div className="flex flex-col justify-between rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.12)]">
+              <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-[#0B4DA2]">
+                Vault Storage
               </div>
-              <div className="mt-1 font-mono text-2xl font-bold text-[#0B4DA2]">
+              <div className="mt-1.5 tabular-nums-mono text-xl sm:text-2xl font-bold leading-tight text-[#0B4DA2]">
                 {formatFileSize(totalStorageBytes)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-600">
-                Multi-GB Storage Bucket (ledger-vault)
+              <div className="mt-1.5 text-[11px] leading-snug text-slate-600">
+                Bucket: ledger-vault
               </div>
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 px-5 py-3.5">
-                <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-                  <div className="relative w-full sm:w-auto min-w-0">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search company, TIN, RDO, email..."
-                      className="w-full sm:w-64 rounded-xl border border-slate-300/80 bg-white/85 py-1.5 pl-8 pr-3 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <select
-                    value={taxFilter}
-                    onChange={(e) => setTaxFilter(e.target.value as 'ALL' | TaxClassification)}
-                    className="rounded-xl border border-slate-300/80 bg-white/85 px-3 py-1.5 text-xs font-medium leading-normal text-slate-800 focus:border-[#0B4DA2] focus:outline-none"
-                  >
-                    <option value="ALL">All Classifications</option>
-                    <option value="VAT">VAT Registered</option>
-                    <option value="NON_VAT">Non-VAT</option>
-                  </select>
+          {/* Client Directories Section */}
+          <div
+            className={`${
+              mobileSection === 'DIRECTORIES' ? 'block' : 'hidden lg:block'
+            } overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200/70 px-4 py-3.5 sm:px-5">
+              <div className="grid grid-cols-1 sm:flex sm:items-center gap-2.5 w-full sm:w-auto">
+                <div className="relative w-full sm:w-64 min-w-0">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search company, TIN, RDO, email..."
+                    className="h-10 sm:h-9 w-full rounded-xl border border-slate-300/80 bg-white/85 pl-8 pr-3 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:bg-white focus:outline-none"
+                  />
                 </div>
+                <select
+                  value={taxFilter}
+                  onChange={(e) => setTaxFilter(e.target.value as 'ALL' | TaxClassification)}
+                  aria-label="Filter by tax classification"
+                  className="h-10 sm:h-9 w-full sm:w-auto rounded-xl border border-slate-300/80 bg-white/85 px-3 text-xs font-medium leading-normal text-slate-800 focus:border-[#0B4DA2] focus:outline-none cursor-pointer"
+                >
+                  <option value="ALL">All Classifications</option>
+                  <option value="VAT">VAT Registered</option>
+                  <option value="NON_VAT">Non-VAT</option>
+                </select>
               </div>
+            </div>
 
-              {loading ? (
-                <div className="flex items-center justify-center gap-2 py-14 text-xs text-slate-500">
-                  <Loader2 className="h-4 w-4 animate-spin text-[#0B4DA2]" />
-                  Loading client directories...
+            {loading ? (
+              <div className="flex items-center justify-center gap-2 py-14 text-xs text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-[#0B4DA2]" />
+                <span>Loading client directories...</span>
+              </div>
+            ) : filteredDirectories.length === 0 ? (
+              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
+                <Building2 className="h-10 w-10 text-slate-300" />
+                <h3 className="mt-3 font-display text-sm font-semibold leading-snug text-slate-900">
+                  {directories.length === 0
+                    ? 'No client directories yet'
+                    : 'No matching client directories'}
+                </h3>
+                <p className="mt-1 max-w-sm text-xs leading-normal text-slate-500">
+                  {directories.length === 0
+                    ? 'Create your first client directory to start encoding BIR Sales and Expenses ledgers.'
+                    : 'Adjust your search query or classification filter to view registered clients.'}
+                </p>
+                {directories.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateModal(true)}
+                    className="mt-4 inline-flex h-10 sm:h-9 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+                    <span>New Client Directory</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setTaxFilter('ALL');
+                    }}
+                    className="mt-4 inline-flex h-10 sm:h-9 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Mobile Client Cards View */}
+                <div className="divide-y divide-slate-200/70 md:hidden">
+                  {filteredDirectories.map((dir) => {
+                    const usage = storageByClient.get(dir.id) ?? { bytes: 0, count: 0 };
+                    const pct = Math.min(
+                      100,
+                      dir.storageQuotaBytes > 0 ? (usage.bytes / dir.storageQuotaBytes) * 100 : 0
+                    );
+                    return (
+                      <div key={dir.id} className="p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-display text-sm font-bold leading-snug text-slate-900 break-words">
+                              {dir.companyName}
+                            </div>
+                            {dir.tradeName && (
+                              <div className="mt-0.5 text-xs leading-normal text-slate-500 break-words">
+                                {dir.tradeName}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold leading-normal shrink-0 whitespace-nowrap ${
+                              dir.taxClassification === 'VAT'
+                                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {dir.taxClassification === 'VAT' ? 'VAT (12%)' : 'NON-VAT'}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5 text-xs leading-normal text-slate-600">
+                          <div className="tabular-nums-mono">
+                            TIN: <span className="font-medium text-slate-800">{dir.tin || 'Unset'}</span>
+                            <span aria-hidden="true"> · </span>
+                            RDO: <span className="font-medium text-slate-800">{dir.rdoCode || '—'}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            {dir.assignedEmail ? (
+                              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-700 break-all">
+                                <ShieldCheck className="h-3.5 w-3.5 text-[#0B4DA2] shrink-0" />
+                                <span>{dir.assignedEmail}</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCredTarget(dir);
+                                  setCredEmail('');
+                                  setCredPassword('');
+                                  setShowCredPassword(false);
+                                }}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold leading-normal text-amber-900 hover:bg-amber-100 cursor-pointer"
+                              >
+                                <KeyRound className="h-3 w-3 shrink-0" />
+                                <span>Assign Login</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-[#F4F8FD]/90 px-3 py-2">
+                          <div className="flex items-center justify-between gap-2 font-mono text-[11px] leading-normal text-slate-700">
+                            <span>Vault: {formatFileSize(usage.bytes)}</span>
+                            <span className="text-slate-500">
+                              {usage.count} file{usage.count === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                            <div
+                              className="h-full rounded-full bg-[#0B4DA2]"
+                              style={{ width: `${Math.max(usage.bytes > 0 ? 4 : 0, pct)}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/admin/client/${dir.id}`)}
+                            className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-3 text-xs font-semibold leading-normal text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                          >
+                            <Eye className="h-3.5 w-3.5 shrink-0" />
+                            <span>Inspect &amp; Audit</span>
+                            <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCredTarget(dir);
+                              setCredEmail(dir.assignedEmail ?? '');
+                              setCredPassword('');
+                              setShowCredPassword(false);
+                            }}
+                            aria-label="Update client login credentials"
+                            title="Update client login credentials"
+                            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <KeyRound className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(dir)}
+                            aria-label="Delete client directory"
+                            title="Delete client directory"
+                            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              ) : filteredDirectories.length === 0 ? (
-                <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-                  <Building2 className="h-10 w-10 text-slate-300" />
-                  <h3 className="mt-3 font-display text-sm font-semibold text-slate-900">
-                    No matching client directories
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Create a new client directory and assign credentials to get started.
-                  </p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
+
+                {/* Desktop Client Table */}
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-[#F4F8FD]/90 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
                         <th className="px-4 py-3">Company / Trade Name</th>
-                        <th className="px-3 py-3">TIN & RDO</th>
+                        <th className="px-3 py-3">TIN &amp; RDO</th>
                         <th className="px-3 py-3">Classification</th>
                         <th className="px-3 py-3">Assigned Client Login</th>
                         <th className="px-3 py-3">Vault Storage</th>
@@ -600,7 +808,9 @@ export const AdminDashboardPage: React.FC = () => {
                                 {dir.companyName}
                               </div>
                               {dir.tradeName && (
-                                <div className="text-[11px] leading-normal text-slate-500 break-words">{dir.tradeName}</div>
+                                <div className="text-[11px] leading-normal text-slate-500 break-words">
+                                  {dir.tradeName}
+                                </div>
                               )}
                             </td>
                             <td className="px-3 py-3.5 whitespace-nowrap tabular-nums-mono text-slate-700">
@@ -635,7 +845,7 @@ export const AdminDashboardPage: React.FC = () => {
                                     setCredPassword('');
                                     setShowCredPassword(false);
                                   }}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold leading-normal text-amber-900 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
+                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold leading-normal text-amber-900 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
                                 >
                                   <KeyRound className="h-3 w-3 shrink-0" />
                                   <span>Assign Login</span>
@@ -645,7 +855,9 @@ export const AdminDashboardPage: React.FC = () => {
                             <td className="px-3 py-3.5 min-w-[160px]">
                               <div className="flex justify-between gap-2 font-mono text-[11px] leading-normal text-slate-700">
                                 <span>{formatFileSize(usage.bytes)}</span>
-                                <span className="text-slate-400 whitespace-nowrap">{usage.count} file(s)</span>
+                                <span className="text-slate-400 whitespace-nowrap">
+                                  {usage.count} file(s)
+                                </span>
                               </div>
                               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/70">
                                 <div
@@ -655,11 +867,11 @@ export const AdminDashboardPage: React.FC = () => {
                               </div>
                             </td>
                             <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => navigate(`/admin/client/${dir.id}`)}
-                                  className="inline-flex items-center gap-1 rounded-xl bg-[#18181B] px-3 py-1.5 text-[11px] font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#18181B] px-3 text-[11px] font-semibold leading-normal text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
                                 >
                                   <Eye className="h-3 w-3 shrink-0" />
                                   <span>Inspect &amp; Audit</span>
@@ -674,20 +886,20 @@ export const AdminDashboardPage: React.FC = () => {
                                     setShowCredPassword(false);
                                   }}
                                   title="Update client username or change password"
-                                  className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                  aria-label="Update client credentials"
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
                                 >
                                   <KeyRound className="h-3.5 w-3.5" />
                                 </button>
-                                {directories.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setDeleteTarget(dir)}
-                                    title="Delete client directory"
-                                    className="inline-flex items-center justify-center rounded-xl border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget(dir)}
+                                  title="Delete client directory"
+                                  aria-label="Delete client directory"
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
                               </div>
                             </td>
                           </tr>
@@ -696,32 +908,102 @@ export const AdminDashboardPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
+              </>
+            )}
+          </div>
+
+          {/* Global .XLSX Vault Section */}
+          <div
+            className={`${
+              mobileSection === 'VAULT' ? 'block' : 'hidden lg:block'
+            } overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200/70 px-4 py-3.5 sm:px-5">
+              <h2 className="inline-flex items-center gap-2 font-display text-sm font-bold leading-snug text-slate-900">
+                <HardDrive className="h-4 w-4 text-[#0B4DA2] shrink-0" />
+                <span>Global .XLSX Vault — Client Consolidated Ledgers ({directories.length})</span>
+              </h2>
+              {directories.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openConsolidatedExportModal(directories[0].id, { month: 'ALL' })}
+                  className="inline-flex h-10 sm:h-8 w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-3 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                  <span>Choose Client &amp; Month / Quarter</span>
+                </button>
               )}
             </div>
-
-          <div className="overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 px-5 py-3.5">
-                <h2 className="inline-flex items-center gap-2 font-display text-sm font-bold leading-snug text-slate-900">
-                  <HardDrive className="h-4 w-4 text-[#0B4DA2] shrink-0" />
-                  <span>Global .XLSX Vault — Client Consolidated Ledgers ({directories.length})</span>
-                </h2>
-                {directories.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => openConsolidatedExportModal(directories[0].id, { month: 'ALL' })}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-3 py-1.5 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Layers className="h-3.5 w-3.5 shrink-0" />
-                    <span>Choose Client &amp; Month / Quarter</span>
-                  </button>
-                )}
+            {directories.length === 0 ? (
+              <div className="px-6 py-14 text-center text-xs leading-normal text-slate-500">
+                No client directories registered yet. Create a client directory to store consolidated .xlsx ledgers.
               </div>
-              {directories.length === 0 ? (
-                <div className="py-14 text-center text-xs text-slate-500">
-                  No client directories registered yet.
+            ) : (
+              <>
+                {/* Mobile Vault Cards View */}
+                <div className="divide-y divide-slate-200/70 md:hidden">
+                  {directories.map((dir) => {
+                    const usage = storageByClient.get(dir.id) ?? { bytes: 0, count: 0 };
+                    return (
+                      <div key={dir.id} className="p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-display text-sm font-bold leading-snug text-slate-900 break-words">
+                              {dir.companyName}
+                            </div>
+                            <div className="mt-0.5 text-[11px] leading-normal text-slate-500">
+                              All Sales &amp; Purchases · {dir.tin || 'No TIN'}
+                            </div>
+                          </div>
+                          <span className="tabular-nums-mono text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0">
+                            {formatFileSize(usage.bytes)}
+                          </span>
+                        </div>
+
+                        <div className="rounded-xl bg-[#F4F8FD]/90 px-3 py-2 space-y-1">
+                          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800 min-w-0">
+                            <FileSpreadsheet className="h-3.5 w-3.5 text-[#0B4DA2] shrink-0" />
+                            <span className="truncate">{dir.slug}_SALES_AND_PURCHASES.xlsx</span>
+                          </div>
+                          <div className="font-mono text-[10px] leading-normal text-slate-500">
+                            2 Sheets: SALES &amp; PURCHASES ({usage.count} synced period
+                            {usage.count === 1 ? '' : 's'})
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <button
+                            type="button"
+                            onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
+                            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#E7F0FC] px-3 font-mono text-xs font-semibold leading-normal text-[#0B4DA2] hover:border-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer"
+                          >
+                            <Calendar className="h-3.5 w-3.5 shrink-0" />
+                            <span>Choose Month / Quarter</span>
+                          </button>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/admin/client/${dir.id}`)}
+                              className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              Open Client
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
+                              className="inline-flex h-10 items-center justify-center rounded-xl bg-[#18181B] px-3 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
+                            >
+                              Download
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              ) : (
-                <div className="overflow-x-auto">
+
+                {/* Desktop Vault Table */}
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-slate-200/80 bg-[#F4F8FD]/90 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
@@ -759,7 +1041,8 @@ export const AdminDashboardPage: React.FC = () => {
                                 </span>
                               </div>
                               <div className="font-mono text-[10px] leading-normal text-slate-500">
-                                2 Sheets: SALES &amp; PURCHASES ({usage.count} synced period{usage.count === 1 ? '' : 's'})
+                                2 Sheets: SALES &amp; PURCHASES ({usage.count} synced period
+                                {usage.count === 1 ? '' : 's'})
                               </div>
                             </td>
                             <td className="px-3 py-3.5 whitespace-nowrap">
@@ -767,7 +1050,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 type="button"
                                 onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
                                 title="Choose Month or Quarter to download Consolidated Sales & Purchases .xlsx"
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#BBD6F2] bg-[#E7F0FC] px-2.5 py-1 font-mono text-[11px] font-semibold leading-normal text-[#0B4DA2] hover:border-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer"
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#BBD6F2] bg-[#E7F0FC] px-2.5 font-mono text-[11px] font-semibold leading-normal text-[#0B4DA2] hover:border-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer"
                               >
                                 <Calendar className="h-3 w-3 shrink-0" />
                                 <span>Choose Month / Qtr</span>
@@ -777,18 +1060,18 @@ export const AdminDashboardPage: React.FC = () => {
                               {formatFileSize(usage.bytes)}
                             </td>
                             <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => navigate(`/admin/client/${dir.id}`)}
-                                  className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-2.5 text-[11px] font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
                                 >
                                   Open Client
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
-                                  className="inline-flex items-center justify-center rounded-xl bg-[#18181B] px-3 py-1.5 text-[11px] font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
+                                  className="inline-flex h-8 items-center justify-center rounded-xl bg-[#18181B] px-3 text-[11px] font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
                                 >
                                   Download
                                 </button>
@@ -800,10 +1083,158 @@ export const AdminDashboardPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
-              )}
-            </div>
+              </>
+            )}
+          </div>
         </main>
       </div>
+
+      {/* Fixed Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Admin mobile navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-xl px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            onClick={() => setMobileSection('DIRECTORIES')}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight transition-colors cursor-pointer ${
+              mobileSection === 'DIRECTORIES'
+                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <Users className="h-4 w-4 shrink-0" />
+            <span className="whitespace-nowrap">Clients ({directories.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileSection('VAULT')}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight transition-colors cursor-pointer ${
+              mobileSection === 'VAULT'
+                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <HardDrive className="h-4 w-4 shrink-0" />
+            <span className="whitespace-nowrap">.XLSX Vault</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCreateModal(true)}
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <FolderPlus className="h-4 w-4 shrink-0 text-[#0B4DA2]" />
+            <span className="whitespace-nowrap">New Client</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileAccountOpen(true)}
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight text-slate-600 hover:bg-slate-50 cursor-pointer"
+          >
+            {isCloudSyncMode ? (
+              <Cloud className="h-4 w-4 shrink-0 text-[#0B4DA2]" />
+            ) : (
+              <UserCircle2 className="h-4 w-4 shrink-0" />
+            )}
+            <span className="whitespace-nowrap">Account</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Mobile Account & Cloud Sync Sheet */}
+      {mobileAccountOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 p-3 sm:items-center backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileAccountOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-[24px] border-2 border-white bg-white p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 pb-3">
+              <div className="min-w-0 flex-1">
+                <div className="font-display text-sm font-bold leading-snug text-slate-900">
+                  Admin Account &amp; Sync
+                </div>
+                <div className="mt-0.5 text-xs leading-normal text-slate-600 break-all">
+                  {user?.email}
+                </div>
+                <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B4DA2]">
+                  {isCloudSyncMode ? (
+                    <>
+                      <Cloud className="h-3.5 w-3.5 shrink-0" />
+                      <span>Cloud Sync Active</span>
+                    </>
+                  ) : isSupabaseMode ? (
+                    <span>Cloud Session</span>
+                  ) : (
+                    <span>Preview Admin (Local Only)</span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileAccountOpen(false)}
+                aria-label="Close account menu"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {!isCloudSyncMode && !isSupabaseMode && isFirebaseConfigured && (
+                <button
+                  type="button"
+                  disabled={cloudConnecting}
+                  onClick={() => {
+                    setMobileAccountOpen(false);
+                    void handleConnectCloudSync();
+                  }}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-4 text-xs font-semibold text-[#0B4DA2] hover:bg-[#DCEBFB] cursor-pointer disabled:opacity-60"
+                >
+                  {cloudConnecting ? (
+                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  ) : (
+                    <Cloud className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{cloudConnecting ? 'Connecting...' : 'Connect Cloud Sync (Google)'}</span>
+                </button>
+              )}
+
+              {user && !isCloudSyncMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileAccountOpen(false);
+                    setShowChangePassword(true);
+                  }}
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <KeyRound className="h-4 w-4 shrink-0" />
+                  <span>Change Password</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileAccountOpen(false);
+                  void signOut();
+                }}
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-4 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+              >
+                <LogOut className="h-4 w-4 shrink-0" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create Client Directory + Credentials Modal */}
       {showCreateModal && (
@@ -894,10 +1325,32 @@ export const AdminDashboardPage: React.FC = () => {
                     onChange={(e) => setAssignLogin(e.target.checked)}
                     className="rounded border-slate-300 text-[#0B4DA2] focus:ring-[#0B4DA2]"
                   />
-                  Assign Client Portal Login Credentials Now
+                  {isCloudSyncMode
+                    ? 'Assign Client Google Cloud Access Now'
+                    : 'Assign Client Portal Login Credentials Now'}
                 </label>
 
-                {assignLogin && (
+                {assignLogin && isCloudSyncMode && (
+                  <div>
+                    <label className="block text-[11px] font-semibold leading-normal text-slate-700">
+                      Client Google Email *
+                    </label>
+                    <input
+                      type="email"
+                      required={assignLogin}
+                      autoComplete="email"
+                      value={newEmail}
+                      onChange={(e) => setNewEmail(e.target.value)}
+                      placeholder="client@gmail.com"
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      The client signs in with Google using this email to sync across devices.
+                    </p>
+                  </div>
+                )}
+
+                {assignLogin && !isCloudSyncMode && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-semibold leading-normal text-slate-700">
@@ -942,28 +1395,18 @@ export const AdminDashboardPage: React.FC = () => {
                 )}
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeSampleRows}
-                  onChange={(e) => setIncludeSampleRows(e.target.checked)}
-                  className="rounded border-slate-300 text-[#0B4DA2]"
-                />
-                Pre-load Philippine BIR sample rows & TIN directory
-              </label>
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl border border-slate-300 px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={creating}
-                  className="rounded-xl bg-[#18181B] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
                 >
                   {creating ? 'Creating...' : 'Create Client Directory'}
                 </button>
@@ -978,67 +1421,74 @@ export const AdminDashboardPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-[24px] border-2 border-white bg-white p-6 shadow-2xl">
             <h3 className="font-display text-base font-bold leading-snug text-slate-900">
-              Client Portal Credentials
+              {isCloudSyncMode ? 'Assign Cloud Sync Email' : 'Client Portal Credentials'}
             </h3>
             <p className="mt-1 text-xs leading-normal text-slate-500 break-words">
-              Assign or update login access strictly scoped to <strong>{credTarget.companyName}</strong>.
+              {isCloudSyncMode
+                ? 'Link a Google account email so this client can access '
+                : 'Assign or update login access strictly scoped to '}
+              <strong>{credTarget.companyName}</strong>.
             </p>
             <form onSubmit={handleAssignCredsSubmit} className="mt-4 space-y-3">
               <div>
-                <label className="block text-xs font-semibold leading-normal text-slate-700">Username</label>
+                <label className="block text-xs font-semibold leading-normal text-slate-700">
+                  {isCloudSyncMode ? 'Client Google Email' : 'Username'}
+                </label>
                 <input
-                  type="text"
+                  type={isCloudSyncMode ? 'email' : 'text'}
                   required
-                  autoComplete="username"
+                  autoComplete={isCloudSyncMode ? 'email' : 'username'}
                   value={credEmail}
                   onChange={(e) => setCredEmail(e.target.value)}
-                  placeholder="Enter client username..."
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                  placeholder={isCloudSyncMode ? 'client@gmail.com' : 'Enter client username...'}
+                  className="mt-1 h-10 sm:h-9 w-full rounded-xl border border-slate-300 px-3 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold leading-normal text-slate-700">
-                  {credTarget.assignedEmail ? 'Change Password' : 'Password'}
-                </label>
-                <div className="relative mt-1">
-                  <input
-                    type={showCredPassword ? 'text' : 'password'}
-                    required={!credTarget.assignedEmail}
-                    minLength={credPassword ? 8 : undefined}
-                    autoComplete="new-password"
-                    value={credPassword}
-                    onChange={(e) => setCredPassword(e.target.value)}
-                    placeholder={
-                      credTarget.assignedEmail
-                        ? 'Enter new password (leave blank to keep)...'
-                        : 'Minimum 8 characters...'
-                    }
-                    className="w-full rounded-xl border border-slate-300 py-2 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowCredPassword((v) => !v)}
-                    aria-label={showCredPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
-                  >
-                    {showCredPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
+              {!isCloudSyncMode && (
+                <div>
+                  <label className="block text-xs font-semibold leading-normal text-slate-700">
+                    {credTarget.assignedEmail ? 'Change Password' : 'Password'}
+                  </label>
+                  <div className="relative mt-1">
+                    <input
+                      type={showCredPassword ? 'text' : 'password'}
+                      required={!credTarget.assignedEmail}
+                      minLength={credPassword ? 8 : undefined}
+                      autoComplete="new-password"
+                      value={credPassword}
+                      onChange={(e) => setCredPassword(e.target.value)}
+                      placeholder={
+                        credTarget.assignedEmail
+                          ? 'Enter new password (leave blank to keep)...'
+                          : 'Minimum 8 characters...'
+                      }
+                      className="h-10 sm:h-9 w-full rounded-xl border border-slate-300 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCredPassword((v) => !v)}
+                      aria-label={showCredPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                    >
+                      {showCredPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
+              )}
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setCredTarget(null)}
-                  className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-medium leading-normal text-slate-700 cursor-pointer"
+                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl border border-slate-300 px-3.5 text-xs font-medium leading-normal text-slate-700 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingCred}
-                  className="inline-flex items-center justify-center rounded-xl bg-[#18181B] px-4 py-1.5 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
                 >
-                  {savingCred ? 'Saving...' : 'Save Credentials'}
+                  {savingCred ? 'Saving...' : isCloudSyncMode ? 'Link Google Email' : 'Save Credentials'}
                 </button>
               </div>
             </form>
@@ -1056,11 +1506,11 @@ export const AdminDashboardPage: React.FC = () => {
             <p className="mt-1.5 text-xs leading-normal text-slate-600">
               This removes the client directory, all ledger entries, TIN profiles, and stored .xlsx vault workbooks.
             </p>
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="mt-4 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-medium leading-normal text-slate-700 cursor-pointer"
+                className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl border border-slate-300 px-3.5 text-xs font-medium leading-normal text-slate-700 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1068,7 +1518,7 @@ export const AdminDashboardPage: React.FC = () => {
                 type="button"
                 disabled={deleting}
                 onClick={() => void handleDeleteDirectory()}
-                className="inline-flex items-center justify-center rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold leading-normal text-white hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+                className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-rose-600 px-3.5 text-xs font-semibold leading-normal text-white hover:bg-rose-700 cursor-pointer disabled:opacity-60"
               >
                 {deleting ? 'Deleting...' : 'Delete Directory'}
               </button>
@@ -1077,7 +1527,7 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {user && (
+      {user && !isCloudSyncMode && (
         <ChangePasswordModal
           isOpen={showChangePassword}
           userId={user.id}
@@ -1108,7 +1558,7 @@ export const AdminDashboardPage: React.FC = () => {
       />
 
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-xl border border-slate-800 bg-[#18181B] px-4 py-2.5 text-xs font-medium leading-normal text-white shadow-xl">
+        <div className="fixed bottom-20 lg:bottom-4 right-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-xl border border-slate-800 bg-[#18181B] px-4 py-2.5 text-xs font-medium leading-normal text-white shadow-xl">
           {toast.type === 'error' ? (
             <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
           ) : (

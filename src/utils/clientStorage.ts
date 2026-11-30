@@ -1,7 +1,4 @@
 import {
-  SEED_PURCHASES_ROWS,
-  SEED_SALES_ROWS,
-  SEED_TIN_DIRECTORY,
   upgradePurchasesRows,
   upgradeSalesRows,
   upgradeTinRecords,
@@ -28,17 +25,11 @@ export const DEFAULT_ACCOUNT_TITLES = [
   'MISCELLANEOUS EXPENSE',
 ];
 
-const LEGACY_KEYS = {
-  SALES: 'ph_taxledger_sales_v1',
-  PURCHASES: 'ph_taxledger_purchases_v1',
-  TINS: 'ph_taxledger_tin_directory_v1',
-  ACCOUNT_TITLES: 'ph_taxledger_account_titles_v1',
-} as const;
-
 export const REGISTRY_KEYS = {
   CLIENTS: 'ph_taxledger_clients_v1',
   ACTIVE_CLIENT: 'ph_taxledger_active_client_v1',
   AUTOCALC: 'ph_taxledger_autocalc_v1',
+  SAMPLE_PURGED: 'ph_taxledger_sample_purged_v1',
 } as const;
 
 export function getClientStorageKeys(clientId: string) {
@@ -78,6 +69,64 @@ export function safeSaveJson(key: string, value: unknown): void {
   }
 }
 
+export function isLegacySampleClient(c: ClientProfile): boolean {
+  if (c.id === 'client-northstar-opc' && c.name === 'NORTHSTAR LOGISTICS OPC') {
+    return true;
+  }
+  if (
+    c.id === 'client-default' &&
+    (c.name === 'MAIN CLIENT' ||
+      (c.name === 'NASHER TRADING CORPORATION' && (!c.tin || c.tin === '008-412-650-000')))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function purgeLegacySampleClientsOnce(): void {
+  try {
+    if (localStorage.getItem(REGISTRY_KEYS.SAMPLE_PURGED) === 'true') return;
+
+    const existingClients = safeLoadJson<ClientProfile[]>(REGISTRY_KEYS.CLIENTS, []);
+    if (Array.isArray(existingClients) && existingClients.length > 0) {
+      const removed = existingClients.filter(isLegacySampleClient);
+      if (removed.length > 0) {
+        const remaining = existingClients.filter((c) => !isLegacySampleClient(c));
+        safeSaveJson(REGISTRY_KEYS.CLIENTS, remaining);
+
+        const savedActiveId = safeLoadJson<string>(REGISTRY_KEYS.ACTIVE_CLIENT, '');
+        if (removed.some((r) => r.id === savedActiveId)) {
+          safeSaveJson(REGISTRY_KEYS.ACTIVE_CLIENT, remaining[0]?.id ?? '');
+        }
+
+        const dirMeta = safeLoadJson<Record<string, unknown>>('nasher_portal_dir_meta_v1', {});
+        removed.forEach((r) => {
+          deleteClientWorkspaceStorage(r.id);
+          delete dirMeta[r.id];
+          try {
+            localStorage.removeItem(`nasher_portal_expenses_v1_${r.id}`);
+          } catch {
+            // ignore
+          }
+        });
+        safeSaveJson('nasher_portal_dir_meta_v1', dirMeta);
+      }
+    }
+
+    const vaultFiles = safeLoadJson<Array<{ id?: string }>>('nasher_portal_vault_files_v1', []);
+    if (Array.isArray(vaultFiles) && vaultFiles.some((f) => f.id === 'vault-demo-2026-q1')) {
+      safeSaveJson(
+        'nasher_portal_vault_files_v1',
+        vaultFiles.filter((f) => f.id !== 'vault-demo-2026-q1')
+      );
+    }
+
+    localStorage.setItem(REGISTRY_KEYS.SAMPLE_PURGED, 'true');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function resolveClientSlugFromUrl(): string {
   if (typeof window === 'undefined') return '';
   try {
@@ -96,6 +145,8 @@ export function initializeClientRegistry(): {
   clients: ClientProfile[];
   activeClientId: string;
 } {
+  purgeLegacySampleClientsOnce();
+
   const existingClients = safeLoadJson<ClientProfile[]>(REGISTRY_KEYS.CLIENTS, []);
   if (Array.isArray(existingClients) && existingClients.length > 0) {
     const urlSlug = resolveClientSlugFromUrl();
@@ -113,34 +164,9 @@ export function initializeClientRegistry(): {
     };
   }
 
-  // First-time setup: create default client & migrate any legacy single-tenant data
-  const now = new Date().toISOString();
-  const defaultClient: ClientProfile = {
-    id: 'client-default',
-    slug: 'main-client',
-    name: 'MAIN CLIENT',
-    tin: '',
-    rdo: '',
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  const keys = getClientStorageKeys(defaultClient.id);
-  const legacySales = safeLoadJson<LedgerRow[] | null>(LEGACY_KEYS.SALES, null);
-  const legacyPurchases = safeLoadJson<LedgerRow[] | null>(LEGACY_KEYS.PURCHASES, null);
-  const legacyTins = safeLoadJson<TinRecord[] | null>(LEGACY_KEYS.TINS, null);
-  const legacyAccounts = safeLoadJson<string[] | null>(LEGACY_KEYS.ACCOUNT_TITLES, null);
-
-  safeSaveJson(keys.SALES, upgradeSalesRows(legacySales ?? SEED_SALES_ROWS));
-  safeSaveJson(keys.PURCHASES, upgradePurchasesRows(legacyPurchases ?? SEED_PURCHASES_ROWS));
-  safeSaveJson(keys.TINS, upgradeTinRecords(legacyTins ?? SEED_TIN_DIRECTORY));
-  safeSaveJson(keys.ACCOUNT_TITLES, legacyAccounts ?? DEFAULT_ACCOUNT_TITLES);
-  safeSaveJson(REGISTRY_KEYS.CLIENTS, [defaultClient]);
-  safeSaveJson(REGISTRY_KEYS.ACTIVE_CLIENT, defaultClient.id);
-
   return {
-    clients: [defaultClient],
-    activeClientId: defaultClient.id,
+    clients: [],
+    activeClientId: '',
   };
 }
 
@@ -174,16 +200,12 @@ export function seedEmptyClientWorkspace(
   options?: {
     copyTinsFrom?: TinRecord[];
     copyAccountsFrom?: string[];
-    includeSampleRows?: boolean;
   }
 ): void {
   const keys = getClientStorageKeys(clientId);
-  safeSaveJson(keys.SALES, options?.includeSampleRows ? SEED_SALES_ROWS : []);
-  safeSaveJson(keys.PURCHASES, options?.includeSampleRows ? SEED_PURCHASES_ROWS : []);
-  safeSaveJson(
-    keys.TINS,
-    options?.copyTinsFrom ?? (options?.includeSampleRows ? SEED_TIN_DIRECTORY : [])
-  );
+  safeSaveJson(keys.SALES, []);
+  safeSaveJson(keys.PURCHASES, []);
+  safeSaveJson(keys.TINS, options?.copyTinsFrom ?? []);
   safeSaveJson(keys.ACCOUNT_TITLES, options?.copyAccountsFrom ?? DEFAULT_ACCOUNT_TITLES);
 }
 

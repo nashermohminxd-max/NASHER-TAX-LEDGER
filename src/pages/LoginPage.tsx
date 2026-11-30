@@ -5,14 +5,8 @@ import {
   Eye,
   EyeOff,
   Loader2,
-  X,
 } from 'lucide-react';
-import { z } from 'zod';
 import { useAuth } from '@/lib/authContext';
-import { AUTH_RATE_LIMIT, assertWithinRateLimit, recordRateLimitFailure } from '@/lib/rateLimit';
-import { isSupabaseConfigured, supabase } from '@/lib/supabase';
-
-const resetEmailSchema = z.string().trim().email('Please enter a valid email address.').max(160);
 
 const REMEMBER_EMAIL_KEY = 'npb_tax_ledger_remember_email_v1';
 
@@ -38,11 +32,6 @@ export const LoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-
-  const [infoModal, setInfoModal] = useState<'FORGOT' | null>(null);
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetBusy, setResetBusy] = useState(false);
-  const [resetNotice, setResetNotice] = useState('');
 
   useEffect(() => {
     if (!rememberMe) {
@@ -78,42 +67,6 @@ export const LoginPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handlePasswordReset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setResetNotice('');
-    const parsedEmail = resetEmailSchema.safeParse(resetEmail);
-    if (!parsedEmail.success) {
-      setResetNotice(parsedEmail.error.issues[0]?.message || 'Enter a valid email address.');
-      return;
-    }
-    if (!isSupabaseConfigured || !supabase) {
-      setResetNotice(
-        'In local preview mode, ask your NPB CPA Administrator to assign a new password in the Admin Portal.'
-      );
-      return;
-    }
-    const rlKey = `pw_reset:${parsedEmail.data.toLowerCase()}`;
-    try {
-      assertWithinRateLimit(rlKey, AUTH_RATE_LIMIT);
-    } catch (err) {
-      setResetNotice(err instanceof Error ? err.message : 'Too many requests.');
-      return;
-    }
-    setResetBusy(true);
-    try {
-      recordRateLimitFailure(rlKey, AUTH_RATE_LIMIT);
-      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(parsedEmail.data, {
-        redirectTo: `${window.location.origin}/login`,
-      });
-      if (resetErr) throw resetErr;
-      setResetNotice('Password recovery link sent. Check your inbox.');
-    } catch (err) {
-      setResetNotice(err instanceof Error ? err.message : 'Unable to send recovery email.');
-    } finally {
-      setResetBusy(false);
     }
   };
 
@@ -199,7 +152,7 @@ export const LoginPage: React.FC = () => {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="Enter your username..."
-                className="mt-1.5 w-full rounded-xl border border-slate-400/50 bg-white/55 px-3.5 py-2.5 text-sm leading-normal text-slate-900 placeholder:text-slate-400 focus:border-[#0B4DA2] focus:bg-white/90 focus:outline-none transition-colors"
+                className="mt-1.5 h-11 w-full rounded-xl border border-slate-400/50 bg-white/55 px-3.5 text-sm leading-normal text-slate-900 placeholder:text-slate-400 focus:border-[#0B4DA2] focus:bg-white/90 focus:outline-none transition-colors"
               />
             </div>
 
@@ -216,20 +169,20 @@ export const LoginPage: React.FC = () => {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password..."
-                  className="w-full rounded-xl border border-slate-400/50 bg-white/55 py-2.5 pl-3.5 pr-10 text-sm leading-normal text-slate-900 placeholder:text-slate-400 focus:border-[#0B4DA2] focus:bg-white/90 focus:outline-none transition-colors"
+                  className="h-11 w-full rounded-xl border border-slate-400/50 bg-white/55 pl-3.5 pr-10 text-sm leading-normal text-slate-900 placeholder:text-slate-400 focus:border-[#0B4DA2] focus:bg-white/90 focus:outline-none transition-colors"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-lg p-1 text-[#0B4DA2] hover:bg-white/70 cursor-pointer"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#0B4DA2] hover:bg-white/70 cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs leading-normal">
+            <div className="flex items-center justify-between gap-2 pt-0.5 text-xs leading-normal">
               <label className="inline-flex items-center gap-2 font-medium text-slate-800 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -239,86 +192,19 @@ export const LoginPage: React.FC = () => {
                 />
                 <span>Remember me</span>
               </label>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setResetEmail(email);
-                  setResetNotice('');
-                  setInfoModal('FORGOT');
-                }}
-                className="inline-flex items-center font-medium text-slate-800 underline underline-offset-2 hover:text-[#0B4DA2] whitespace-nowrap cursor-pointer"
-              >
-                Forgot password?
-              </button>
             </div>
 
             <button
               type="submit"
               disabled={submitting}
-              className="mt-1 flex w-full items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              className="mt-1 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {submitting ? 'Signing in...' : 'Sign in'}
+              <span>{submitting ? 'Signing in...' : 'Sign in'}</span>
             </button>
           </form>
         </div>
       </main>
-
-      {/* Forgot Password Modal */}
-      {infoModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-2xl border border-white bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-base font-bold text-slate-900">
-                Reset Portal Password
-              </h2>
-              <button
-                type="button"
-                onClick={() => setInfoModal(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handlePasswordReset} className="mt-3 space-y-3">
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Enter your registered email address to request recovery instructions, or contact Noverben P. Bachiller, CPA.
-              </p>
-              <input
-                type="email"
-                required
-                value={resetEmail}
-                onChange={(e) => setResetEmail(e.target.value)}
-                placeholder="Enter your email..."
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
-              />
-              {resetNotice && (
-                <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700">
-                  {resetNotice}
-                </p>
-              )}
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setInfoModal(null)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
-                >
-                  Close
-                </button>
-                <button
-                  type="submit"
-                  disabled={resetBusy}
-                  className="rounded-lg bg-[#0B4DA2] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#093D82] cursor-pointer disabled:opacity-60"
-                >
-                  {resetBusy ? 'Sending...' : 'Send Recovery'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

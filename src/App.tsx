@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { AuthProvider, useAuth } from '@/lib/authContext';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { AdminDashboardPage } from '@/pages/AdminDashboardPage';
 import { ClientPortalPage } from '@/pages/ClientPortalPage';
 import { LoginPage } from '@/pages/LoginPage';
@@ -48,38 +49,40 @@ const RootRedirect: React.FC = () => {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<RootRedirect />} />
-          <Route path="/login" element={<LoginRoute />} />
-          <Route
-            path="/admin"
-            element={
-              <RoleGuard allowedRoles={['admin']}>
-                <AdminDashboardPage />
-              </RoleGuard>
-            }
-          />
-          <Route
-            path="/admin/client/:clientId"
-            element={
-              <RoleGuard allowedRoles={['admin']}>
-                <AdminDashboardPage />
-              </RoleGuard>
-            }
-          />
-          <Route
-            path="/client"
-            element={
-              <RoleGuard allowedRoles={['client']}>
-                <ClientPortalPage />
-              </RoleGuard>
-            }
-          />
-          <Route path="*" element={<RootRedirect />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<RootRedirect />} />
+            <Route path="/login" element={<LoginRoute />} />
+            <Route
+              path="/admin"
+              element={
+                <RoleGuard allowedRoles={['admin']}>
+                  <AdminDashboardPage />
+                </RoleGuard>
+              }
+            />
+            <Route
+              path="/admin/client/:clientId"
+              element={
+                <RoleGuard allowedRoles={['admin']}>
+                  <AdminDashboardPage />
+                </RoleGuard>
+              }
+            />
+            <Route
+              path="/client"
+              element={
+                <RoleGuard allowedRoles={['client']}>
+                  <ClientPortalPage />
+                </RoleGuard>
+              }
+            />
+            <Route path="*" element={<RootRedirect />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
