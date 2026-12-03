@@ -22,6 +22,11 @@ import {
   recordRateLimitFailure,
 } from '@/lib/rateLimit';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import {
+  emitBrowserSync,
+  requestPersistentBrowserStorage,
+  subscribeBrowserSync,
+} from '@/lib/browserSync';
 import { loginCredentialsSchema } from '@/lib/validation';
 import type { UserProfile } from '@/types/portal';
 
@@ -42,11 +47,17 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 function restorePreviewSessionUserSync(): string | null {
   try {
-    const legacyId = localStorage.getItem(PREVIEW_SESSION_KEY);
-    if (legacyId) {
-      localStorage.removeItem(PREVIEW_SESSION_KEY);
+    const fromLocal = localStorage.getItem(PREVIEW_SESSION_KEY);
+    if (fromLocal) {
+      return fromLocal;
     }
-    return sessionStorage.getItem(PREVIEW_SESSION_KEY) ?? legacyId;
+    const fromSession = sessionStorage.getItem(PREVIEW_SESSION_KEY);
+    if (fromSession) {
+      localStorage.setItem(PREVIEW_SESSION_KEY, fromSession);
+      sessionStorage.removeItem(PREVIEW_SESSION_KEY);
+      return fromSession;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -124,6 +135,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     let mounted = true;
+    void requestPersistentBrowserStorage();
 
     const restoreFallbackSession = async () => {
       if (!isSupabaseConfigured || !supabase) {
@@ -133,12 +145,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (savedUserId) {
             restoredUser = await fetchUserProfileById(savedUserId);
             if (restoredUser) {
-              sessionStorage.setItem(PREVIEW_SESSION_KEY, restoredUser.id);
+              localStorage.setItem(PREVIEW_SESSION_KEY, restoredUser.id);
               setActiveSessionUser(restoredUser);
             } else {
+              localStorage.removeItem(PREVIEW_SESSION_KEY);
               sessionStorage.removeItem(PREVIEW_SESSION_KEY);
               setActiveSessionUser(null);
             }
+          } else {
+            setActiveSessionUser(null);
           }
         } catch {
           // ignore storage errors
@@ -166,6 +181,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
+    const unsubBrowserSync =
+      !isSupabaseConfigured || !supabase
+        ? subscribeBrowserSync((evt) => {
+            if (!mounted) return;
+            if (evt.scope === 'SESSION' || evt.scope === 'ALL') {
+              void restoreFallbackSession();
+            }
+          })
+        : () => undefined;
+
     if (isFirebaseConfigured) {
       const unsubFirebase = onAuthStateChanged(firebaseAuth, async (fbUser) => {
         if (!mounted) return;
@@ -185,6 +210,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return () => {
         mounted = false;
         unsubFirebase();
+        unsubBrowserSync();
       };
     }
 
@@ -193,6 +219,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!isSupabaseConfigured || !supabase) {
       return () => {
         mounted = false;
+        unsubBrowserSync();
       };
     }
 
@@ -212,6 +239,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       mounted = false;
+      unsubBrowserSync();
       sub.subscription.unsubscribe();
     };
   }, [hydrateFromFirebase, hydrateFromSupabase]);
@@ -238,14 +266,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!isSupabaseConfigured || !supabase) {
         const profile = await authenticatePreviewUser(parsed.data.identifier, parsed.data.password);
         try {
-          sessionStorage.setItem(PREVIEW_SESSION_KEY, profile.id);
-          localStorage.removeItem(PREVIEW_SESSION_KEY);
+          localStorage.setItem(PREVIEW_SESSION_KEY, profile.id);
+          sessionStorage.removeItem(PREVIEW_SESSION_KEY);
         } catch {
           // ignore storage errors
         }
         setIsCloudSyncMode(false);
         setActiveSessionUser(profile);
         setUser(profile);
+        emitBrowserSync('SESSION');
         return profile;
       }
 
@@ -298,6 +327,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await supabase.auth.signOut();
     }
     setUser(null);
+    emitBrowserSync('SESSION');
   }, []);
 
   const refreshProfile = useCallback(async () => {

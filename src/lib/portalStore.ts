@@ -8,6 +8,7 @@ import {
   recordRateLimitFailure,
 } from '@/lib/rateLimit';
 import { createEphemeralSignUpClient, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { emitBrowserSync } from '@/lib/browserSync';
 import { auth as firebaseAuth, isFirebaseConfigured } from '@/lib/firebase';
 import {
   assignClientEmailCloud,
@@ -475,6 +476,7 @@ export async function changeOwnPassword(params: {
       updatedAt: new Date().toISOString(),
     };
     savePreviewUsers(users);
+    emitBrowserSync('SESSION');
     return;
   }
 
@@ -710,6 +712,7 @@ export async function createClientDirectoryWithCredentials(params: {
       assignedEmail = cleanEmail;
     }
 
+    emitBrowserSync('DIRECTORIES', newId);
     return {
       directory: {
         id: newId,
@@ -871,6 +874,7 @@ export async function assignClientLoginCredentials(params: {
       });
     }
     savePreviewUsers(users);
+    emitBrowserSync('DIRECTORIES', params.clientDirectoryId);
     return undefined;
   }
 
@@ -940,6 +944,8 @@ export async function deleteClientDirectory(clientId: string): Promise<void> {
       PORTAL_KEYS.VAULT_FILES,
       vaultFiles.filter((f) => f.clientDirectoryId !== clientId)
     );
+    emitBrowserSync('DIRECTORIES', clientId);
+    emitBrowserSync('VAULT', clientId);
     return;
   }
 
@@ -981,6 +987,7 @@ export async function loadClientLedgerBundle(clientId: string): Promise<ClientLe
       accountTitles: ws.accountTitles,
       monthCover: ws.monthCover,
       yearCover: ws.yearCover,
+      customYears: safeLoadJson<string[]>(`${clientId}_custom_years_v1`, []),
     };
   }
 
@@ -1068,6 +1075,7 @@ export async function saveClientLedgerRows(params: {
     if (entryKind === 'SALES') safeSaveJson(keys.SALES, validated);
     else if (entryKind === 'PURCHASES') safeSaveJson(keys.PURCHASES, validated);
     else safeSaveJson(`${PORTAL_KEYS.EXPENSE_ROWS_PREFIX}${clientId}`, validated);
+    emitBrowserSync('LEDGER', clientId);
     return validated;
   }
 
@@ -1272,6 +1280,7 @@ async function createVaultFileMetadata(
       updatedAt: now,
     };
     safeSaveJson(PORTAL_KEYS.VAULT_FILES, [created, ...all]);
+    emitBrowserSync('VAULT', clean.clientDirectoryId);
     return created;
   }
 
@@ -1322,6 +1331,7 @@ async function deleteVaultFileRecord(file: VaultXlsxFile): Promise<void> {
       PORTAL_KEYS.VAULT_FILES,
       all.filter((f) => f.id !== file.id)
     );
+    emitBrowserSync('VAULT', file.clientDirectoryId);
     return;
   }
 

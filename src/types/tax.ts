@@ -150,14 +150,3 @@ export interface ClientProfile {
   createdAt: string;
   updatedAt: string;
 }
-
-export interface ClientWorkspaceBackup {
-  version: 1;
-  exportedAt: string;
-  client: ClientProfile;
-  salesRows: LedgerRow[];
-  purchasesRows: LedgerRow[];
-  tinDirectory: TinRecord[];
-  accountTitles: string[];
-}
-

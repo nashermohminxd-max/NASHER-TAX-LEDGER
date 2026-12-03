@@ -9,13 +9,13 @@ import {
   Cloud,
   FileSpreadsheet,
   KeyRound,
-  Loader2,
   LogOut,
   ShieldAlert,
   Trash2,
   UserCircle2,
   X,
 } from 'lucide-react';
+import npbLogo from '@/assets/npb-logo.png';
 import { AnalyticsDashboard } from '@/components/AnalyticsDashboard';
 import { ChangePasswordModal } from '@/components/ChangePasswordModal';
 import { EntryComposer } from '@/components/EntryComposer';
@@ -28,7 +28,7 @@ import { LedgerTable } from '@/components/LedgerTable';
 import { MonthCoverBar } from '@/components/MonthCoverBar';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { useAuth } from '@/lib/authContext';
-import { isFirebaseConfigured } from '@/lib/firebase';
+import { emitBrowserSync, subscribeBrowserSync } from '@/lib/browserSync';
 import {
   subscribeClientLedgerBundleCloud,
   updateClientWorkspacePrefsCloud,
@@ -50,7 +50,12 @@ import type {
   LedgerMode,
   LedgerRow,
 } from '@/types/tax';
-import { getClientStorageKeys, safeLoadJson, safeSaveJson } from '@/utils/clientStorage';
+import {
+  REGISTRY_KEYS,
+  getClientStorageKeys,
+  safeLoadJson,
+  safeSaveJson,
+} from '@/utils/clientStorage';
 import { exportFilingCsv, importFilingCsv, triggerFileDownload } from '@/utils/csvCodec';
 import {
   FILING_MONTHS,
@@ -86,7 +91,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   isAdminMode = false,
   onBackToAdmin,
 }) => {
-  const { user, signOut, isSupabaseMode, isCloudSyncMode, signInWithGoogle } = useAuth();
+  const { user, signOut, isSupabaseMode, isCloudSyncMode } = useAuth();
 
   const [section, setSection] = useState<WorkspaceSection>('LEDGER');
   const [ledgerTab, setLedgerTab] = useState<LedgerEntryKind>('SALES');
@@ -98,7 +103,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const [monthCover, setMonthCover] = useState<string>('JANUARY');
   const [yearCover, setYearCover] = useState<string>('2026');
   const [customYears, setCustomYears] = useState<string[]>([]);
-  const [autoCalcEnabled, setAutoCalcEnabled] = useState<boolean>(true);
+  const [autoCalcEnabled, setAutoCalcEnabled] = useState<boolean>(() =>
+    safeLoadJson<boolean>(REGISTRY_KEYS.AUTOCALC, true)
+  );
 
   const [showComposer, setShowComposer] = useState<boolean>(true);
   const [editingRow, setEditingRow] = useState<LedgerRow | null>(null);
@@ -107,7 +114,6 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const [confirmAction, setConfirmAction] = useState<'CLEAR_LEDGER' | null>(null);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
-  const [cloudConnecting, setCloudConnecting] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const csvInputRef = useRef<HTMLInputElement>(null);
@@ -123,6 +129,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     yearCover: string;
     accountTitlesJson: string;
     customYearsJson: string;
+    autoCalcEnabled?: boolean;
   } | null>(null);
 
   monthCoverRef.current = monthCover;
@@ -311,24 +318,50 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       };
     }
 
-    loadClientLedgerBundle(client.id)
-      .then((bundle) => {
-        if (!active) return;
-        salesRowsRef.current = bundle.salesRows;
-        expenseRowsRef.current = bundle.expenseRows;
-        monthCoverRef.current = bundle.monthCover;
-        yearCoverRef.current = bundle.yearCover;
-        setSalesRows(bundle.salesRows);
-        setExpenseRows(bundle.expenseRows);
-        setAccountTitles(bundle.accountTitles);
-        setMonthCover(bundle.monthCover);
-        setYearCover(bundle.yearCover);
-        setCustomYears(
-          bundle.customYears ?? safeLoadJson<string[]>(`${client.id}_custom_years_v1`, [])
-        );
+    const applyLoadedBundle = (
+      bundle: {
+        salesRows: LedgerRow[];
+        expenseRows: LedgerRow[];
+        accountTitles: string[];
+        monthCover: string;
+        yearCover: string;
+        customYears?: string[];
+      },
+      isInitialLoad: boolean
+    ) => {
+      const nextCustomYears =
+        bundle.customYears ?? safeLoadJson<string[]>(`${client.id}_custom_years_v1`, []);
+      const nextAutoCalc = safeLoadJson<boolean>(REGISTRY_KEYS.AUTOCALC, true);
+
+      salesRowsRef.current = bundle.salesRows;
+      expenseRowsRef.current = bundle.expenseRows;
+      monthCoverRef.current = bundle.monthCover;
+      yearCoverRef.current = bundle.yearCover;
+      lastCloudPrefsRef.current = {
+        monthCover: bundle.monthCover,
+        yearCover: bundle.yearCover,
+        accountTitlesJson: JSON.stringify(bundle.accountTitles),
+        customYearsJson: JSON.stringify(nextCustomYears),
+        autoCalcEnabled: nextAutoCalc,
+      };
+      setSalesRows(bundle.salesRows);
+      setExpenseRows(bundle.expenseRows);
+      setAccountTitles(bundle.accountTitles);
+      setMonthCover(bundle.monthCover);
+      setYearCover(bundle.yearCover);
+      setCustomYears(nextCustomYears);
+      setAutoCalcEnabled(nextAutoCalc);
+      if (isInitialLoad) {
         setEditingRow(null);
         setNeedsReviewOnly(false);
         reconcileVaultForBundle(client.id, bundle, () => active);
+      }
+    };
+
+    loadClientLedgerBundle(client.id)
+      .then((bundle) => {
+        if (!active) return;
+        applyLoadedBundle(bundle, true);
       })
       .catch((err) => {
         if (active) showToast(err instanceof Error ? err.message : 'Failed loading workspace.', 'error');
@@ -337,14 +370,54 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         if (active) setLoading(false);
       });
 
+    if (isSupabaseMode) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const refreshFromBrowser = () => {
+      if (!active) return;
+      void loadClientLedgerBundle(client.id)
+        .then((bundle) => {
+          if (!active) return;
+          applyLoadedBundle(bundle, false);
+        })
+        .catch(() => undefined);
+    };
+
+    const unsubBrowser = subscribeBrowserSync((evt) => {
+      if (!active) return;
+      if (evt.clientId && evt.clientId !== client.id) return;
+      if (
+        evt.scope === 'LEDGER' ||
+        evt.scope === 'PREFS' ||
+        evt.scope === 'ALL'
+      ) {
+        refreshFromBrowser();
+      }
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshFromBrowser();
+      }
+    };
+    window.addEventListener('focus', refreshFromBrowser);
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       active = false;
+      unsubBrowser();
+      window.removeEventListener('focus', refreshFromBrowser);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [
     client.assignedEmail,
     client.id,
     isAdminMode,
     isCloudSyncMode,
+    isSupabaseMode,
     reconcileVaultForBundle,
     showToast,
     user?.email,
@@ -353,59 +426,76 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
 
   useEffect(() => {
     if (loading) return;
+    if (lastCloudPrefsRef.current?.monthCover === monthCover) return;
     const keys = getClientStorageKeys(client.id);
     safeSaveJson(keys.MONTH_COVER, monthCover);
-    if (isCloudSyncMode && lastCloudPrefsRef.current && lastCloudPrefsRef.current.monthCover !== monthCover) {
+    if (lastCloudPrefsRef.current) {
       lastCloudPrefsRef.current.monthCover = monthCover;
-      void updateClientWorkspacePrefsCloud(client.id, { monthCover }).catch(() => undefined);
     }
-  }, [client.id, isCloudSyncMode, monthCover, loading]);
+    if (isCloudSyncMode) {
+      void updateClientWorkspacePrefsCloud(client.id, { monthCover }).catch(() => undefined);
+    } else if (!isSupabaseMode) {
+      emitBrowserSync('PREFS', client.id);
+    }
+  }, [client.id, isCloudSyncMode, isSupabaseMode, monthCover, loading]);
 
   useEffect(() => {
     if (loading) return;
+    if (lastCloudPrefsRef.current?.yearCover === yearCover) return;
     const keys = getClientStorageKeys(client.id);
     safeSaveJson(keys.YEAR_COVER, yearCover);
-    if (isCloudSyncMode && lastCloudPrefsRef.current && lastCloudPrefsRef.current.yearCover !== yearCover) {
+    if (lastCloudPrefsRef.current) {
       lastCloudPrefsRef.current.yearCover = yearCover;
-      void updateClientWorkspacePrefsCloud(client.id, { yearCover }).catch(() => undefined);
     }
-  }, [client.id, isCloudSyncMode, yearCover, loading]);
+    if (isCloudSyncMode) {
+      void updateClientWorkspacePrefsCloud(client.id, { yearCover }).catch(() => undefined);
+    } else if (!isSupabaseMode) {
+      emitBrowserSync('PREFS', client.id);
+    }
+  }, [client.id, isCloudSyncMode, isSupabaseMode, yearCover, loading]);
 
   useEffect(() => {
     if (loading) return;
+    const json = JSON.stringify(accountTitles);
+    if (lastCloudPrefsRef.current?.accountTitlesJson === json) return;
     const keys = getClientStorageKeys(client.id);
     safeSaveJson(keys.ACCOUNT_TITLES, accountTitles);
-    const json = JSON.stringify(accountTitles);
-    if (isCloudSyncMode && lastCloudPrefsRef.current && lastCloudPrefsRef.current.accountTitlesJson !== json) {
+    if (lastCloudPrefsRef.current) {
       lastCloudPrefsRef.current.accountTitlesJson = json;
-      void updateClientWorkspacePrefsCloud(client.id, { accountTitles }).catch(() => undefined);
     }
-  }, [client.id, isCloudSyncMode, accountTitles, loading]);
+    if (isCloudSyncMode) {
+      void updateClientWorkspacePrefsCloud(client.id, { accountTitles }).catch(() => undefined);
+    } else if (!isSupabaseMode) {
+      emitBrowserSync('PREFS', client.id);
+    }
+  }, [client.id, isCloudSyncMode, isSupabaseMode, accountTitles, loading]);
 
   useEffect(() => {
     if (loading) return;
-    safeSaveJson(`${client.id}_custom_years_v1`, customYears);
     const json = JSON.stringify(customYears);
-    if (isCloudSyncMode && lastCloudPrefsRef.current && lastCloudPrefsRef.current.customYearsJson !== json) {
+    if (lastCloudPrefsRef.current?.customYearsJson === json) return;
+    safeSaveJson(`${client.id}_custom_years_v1`, customYears);
+    if (lastCloudPrefsRef.current) {
       lastCloudPrefsRef.current.customYearsJson = json;
+    }
+    if (isCloudSyncMode) {
       void updateClientWorkspacePrefsCloud(client.id, { customYears }).catch(() => undefined);
+    } else if (!isSupabaseMode) {
+      emitBrowserSync('PREFS', client.id);
     }
-  }, [client.id, isCloudSyncMode, customYears, loading]);
+  }, [client.id, isCloudSyncMode, isSupabaseMode, customYears, loading]);
 
-  const handleConnectCloudSync = async () => {
-    setCloudConnecting(true);
-    try {
-      await signInWithGoogle();
-      showToast('Cloud Sync connected via Google.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to connect Google Cloud Sync.';
-      if (!msg.includes('popup-closed-by-user')) {
-        showToast(msg, 'error');
-      }
-    } finally {
-      setCloudConnecting(false);
+  useEffect(() => {
+    if (loading) return;
+    if (lastCloudPrefsRef.current?.autoCalcEnabled === autoCalcEnabled) return;
+    safeSaveJson(REGISTRY_KEYS.AUTOCALC, autoCalcEnabled);
+    if (lastCloudPrefsRef.current) {
+      lastCloudPrefsRef.current.autoCalcEnabled = autoCalcEnabled;
     }
-  };
+    if (!isCloudSyncMode && !isSupabaseMode) {
+      emitBrowserSync('PREFS', client.id);
+    }
+  }, [autoCalcEnabled, client.id, isCloudSyncMode, isSupabaseMode, loading]);
 
   const taxMode: LedgerMode = ledgerTab === 'SALES' ? 'SALES' : 'PURCHASES';
 
@@ -782,9 +872,8 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           <div className="flex items-center gap-3">
             <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs">
               <img
-                src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
+                src={npbLogo}
                 alt="NPB CPA"
-                referrerPolicy="no-referrer"
                 className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
               />
             </div>
@@ -868,27 +957,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                   <span>{user?.role} · Cloud Sync</span>
                 </>
               ) : (
-                <span>Role: {user?.role}</span>
+                <span>Role: {user?.role} · Browser Sync</span>
               )}
             </div>
           </div>
-          {!isCloudSyncMode && !isSupabaseMode && isFirebaseConfigured && !isAdminMode && (
-            <button
-              type="button"
-              disabled={cloudConnecting}
-              onClick={() => void handleConnectCloudSync()}
-              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-3 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer disabled:opacity-60"
-            >
-              {cloudConnecting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-              ) : (
-                <Cloud className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="whitespace-nowrap">
-                {cloudConnecting ? 'Connecting...' : 'Connect Cloud Sync'}
-              </span>
-            </button>
-          )}
           {!isAdminMode && user && !isCloudSyncMode && (
             <button
               type="button"
@@ -929,9 +1001,8 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
               ) : (
                 <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs lg:hidden">
                   <img
-                    src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
+                    src={npbLogo}
                     alt="NPB CPA"
-                    referrerPolicy="no-referrer"
                     className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
                   />
                 </div>
@@ -1321,7 +1392,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                       <span>{user?.role} · Cloud Sync</span>
                     </>
                   ) : (
-                    <span>Role: {user?.role}</span>
+                    <span>Role: {user?.role} · Browser Sync</span>
                   )}
                 </div>
               </div>
@@ -1347,25 +1418,6 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                 >
                   <ArrowLeft className="h-4 w-4 shrink-0" />
                   <span>Back to Admin Directory</span>
-                </button>
-              )}
-
-              {!isCloudSyncMode && !isSupabaseMode && isFirebaseConfigured && !isAdminMode && (
-                <button
-                  type="button"
-                  disabled={cloudConnecting}
-                  onClick={() => {
-                    setMobileAccountOpen(false);
-                    void handleConnectCloudSync();
-                  }}
-                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-4 text-xs font-semibold text-[#0B4DA2] hover:bg-[#DCEBFB] cursor-pointer disabled:opacity-60"
-                >
-                  {cloudConnecting ? (
-                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                  ) : (
-                    <Cloud className="h-4 w-4 shrink-0" />
-                  )}
-                  <span>{cloudConnecting ? 'Connecting...' : 'Connect Cloud Sync (Google)'}</span>
                 </button>
               )}
 

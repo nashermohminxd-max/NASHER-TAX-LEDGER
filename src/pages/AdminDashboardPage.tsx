@@ -23,6 +23,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import npbLogo from '@/assets/npb-logo.png';
 import { ChangePasswordModal } from '@/components/ChangePasswordModal';
 import { ClientWorkspaceView } from '@/components/ClientWorkspaceView';
 import {
@@ -31,7 +32,7 @@ import {
   type ExportLedgerScope,
 } from '@/components/ExportMonthModal';
 import { useAuth } from '@/lib/authContext';
-import { isFirebaseConfigured } from '@/lib/firebase';
+import { subscribeBrowserSync } from '@/lib/browserSync';
 import { subscribeClientDirectoriesCloud } from '@/lib/firebaseStore';
 import {
   assignClientLoginCredentials,
@@ -55,7 +56,7 @@ import {
 } from '@/utils/xlsxExport';
 
 export const AdminDashboardPage: React.FC = () => {
-  const { user, signOut, isSupabaseMode, isCloudSyncMode, signInWithGoogle } = useAuth();
+  const { user, signOut, isSupabaseMode, isCloudSyncMode } = useAuth();
   const navigate = useNavigate();
   const { clientId } = useParams<{ clientId?: string }>();
 
@@ -104,7 +105,6 @@ export const AdminDashboardPage: React.FC = () => {
   const [exportSalesRows, setExportSalesRows] = useState<LedgerRow[]>([]);
   const [exportPurchasesRows, setExportPurchasesRows] = useState<LedgerRow[]>([]);
   const [exportLoading, setExportLoading] = useState(false);
-  const [cloudConnecting, setCloudConnecting] = useState(false);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -222,27 +222,40 @@ export const AdminDashboardPage: React.FC = () => {
       return () => unsub();
     }
     void loadMasterData();
-    return undefined;
-  }, [clientId, isCloudSyncMode, loadMasterData, user]);
-
-  const handleConnectCloudSync = async () => {
-    setCloudConnecting(true);
-    try {
-      const profile = await signInWithGoogle();
-      if (profile.role !== 'admin') {
-        navigate('/client', { replace: true });
-      } else {
-        showToast('Cloud Sync connected via Google. Data now syncs across devices.');
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to connect Google Cloud Sync.';
-      if (!msg.includes('popup-closed-by-user')) {
-        showToast(msg, 'error');
-      }
-    } finally {
-      setCloudConnecting(false);
+    if (!isSupabaseMode && !clientId) {
+      const refreshSilent = () => {
+        void Promise.all([listClientDirectories(), listVaultFiles()])
+          .then(([dirs, files]) => {
+            setDirectories(dirs);
+            setVaultFiles(files);
+          })
+          .catch(() => undefined);
+      };
+      const unsubBrowser = subscribeBrowserSync((evt) => {
+        if (
+          evt.scope === 'DIRECTORIES' ||
+          evt.scope === 'VAULT' ||
+          evt.scope === 'LEDGER' ||
+          evt.scope === 'ALL'
+        ) {
+          refreshSilent();
+        }
+      });
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          refreshSilent();
+        }
+      };
+      window.addEventListener('focus', refreshSilent);
+      document.addEventListener('visibilitychange', onVisibility);
+      return () => {
+        unsubBrowser();
+        window.removeEventListener('focus', refreshSilent);
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
     }
-  };
+    return undefined;
+  }, [clientId, isCloudSyncMode, isSupabaseMode, loadMasterData, user]);
 
   useEffect(() => {
     if (!clientId) {
@@ -414,9 +427,8 @@ export const AdminDashboardPage: React.FC = () => {
           <div className="flex items-center gap-3">
             <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs">
               <img
-                src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
+                src={npbLogo}
                 alt="NPB CPA"
-                referrerPolicy="no-referrer"
                 className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
               />
             </div>
@@ -457,27 +469,10 @@ export const AdminDashboardPage: React.FC = () => {
               ) : isSupabaseMode ? (
                 'Cloud Session'
               ) : (
-                'Preview Admin (Local Only)'
+                'Browser Sync Active'
               )}
             </div>
           </div>
-          {!isCloudSyncMode && !isSupabaseMode && isFirebaseConfigured && (
-            <button
-              type="button"
-              disabled={cloudConnecting}
-              onClick={() => void handleConnectCloudSync()}
-              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-3 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer disabled:opacity-60"
-            >
-              {cloudConnecting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-              ) : (
-                <Cloud className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="whitespace-nowrap">
-                {cloudConnecting ? 'Connecting...' : 'Connect Cloud Sync'}
-              </span>
-            </button>
-          )}
           {user && !isCloudSyncMode && (
             <button
               type="button"
@@ -506,9 +501,8 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white shadow-2xs lg:hidden">
                 <img
-                  src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
+                  src={npbLogo}
                   alt="NPB CPA"
-                  referrerPolicy="no-referrer"
                   className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
                 />
               </div>
@@ -1172,7 +1166,7 @@ export const AdminDashboardPage: React.FC = () => {
                   ) : isSupabaseMode ? (
                     <span>Cloud Session</span>
                   ) : (
-                    <span>Preview Admin (Local Only)</span>
+                    <span>Browser Sync Active</span>
                   )}
                 </div>
               </div>
@@ -1187,25 +1181,6 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              {!isCloudSyncMode && !isSupabaseMode && isFirebaseConfigured && (
-                <button
-                  type="button"
-                  disabled={cloudConnecting}
-                  onClick={() => {
-                    setMobileAccountOpen(false);
-                    void handleConnectCloudSync();
-                  }}
-                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-4 text-xs font-semibold text-[#0B4DA2] hover:bg-[#DCEBFB] cursor-pointer disabled:opacity-60"
-                >
-                  {cloudConnecting ? (
-                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                  ) : (
-                    <Cloud className="h-4 w-4 shrink-0" />
-                  )}
-                  <span>{cloudConnecting ? 'Connecting...' : 'Connect Cloud Sync (Google)'}</span>
-                </button>
-              )}
-
               {user && !isCloudSyncMode && (
                 <button
                   type="button"

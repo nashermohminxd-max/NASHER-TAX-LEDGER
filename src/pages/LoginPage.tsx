@@ -7,6 +7,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
+import npbLogo from '@/assets/npb-logo.png';
 
 const REMEMBER_EMAIL_KEY = 'npb_tax_ledger_remember_email_v1';
 
@@ -105,9 +106,8 @@ export const LoginPage: React.FC = () => {
           {/* Circular Firm Logo Emblem */}
           <div className="relative mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-full border border-white bg-white shadow-sm">
             <img
-              src="/assets/aistudio/_72398019-0A06-4C5A-A7ED-05B462ABEA26__a9cdb4ac.png"
+              src={npbLogo}
               alt="NPB CPA Logo"
-              referrerPolicy="no-referrer"
               className="absolute left-1/2 top-1/2 h-auto w-[113%] max-w-none -translate-x-[51.7%] -translate-y-[53%]"
             />
           </div>

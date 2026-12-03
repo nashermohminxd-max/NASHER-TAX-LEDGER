@@ -2,11 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { FolderLock, Loader2, LogOut } from 'lucide-react';
 import { ClientWorkspaceView } from '@/components/ClientWorkspaceView';
 import { useAuth } from '@/lib/authContext';
+import { subscribeBrowserSync } from '@/lib/browserSync';
 import { getClientDirectoryById } from '@/lib/portalStore';
 import type { ClientDirectory } from '@/types/portal';
 
 export const ClientPortalPage: React.FC = () => {
-  const { user, signOut } = useAuth();
+  const { user, signOut, isSupabaseMode, isCloudSyncMode } = useAuth();
   const [directory, setDirectory] = useState<ClientDirectory | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -28,10 +29,28 @@ export const ClientPortalPage: React.FC = () => {
         if (active) setLoading(false);
       });
 
+    if (isSupabaseMode || isCloudSyncMode) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const unsubBrowser = subscribeBrowserSync((evt) => {
+      if (!active) return;
+      if (evt.scope === 'DIRECTORIES' || evt.scope === 'SESSION' || evt.scope === 'ALL') {
+        void getClientDirectoryById(targetId)
+          .then((found) => {
+            if (active) setDirectory(found);
+          })
+          .catch(() => undefined);
+      }
+    });
+
     return () => {
       active = false;
+      unsubBrowser();
     };
-  }, [user?.clientDirectoryId]);
+  }, [isCloudSyncMode, isSupabaseMode, user?.clientDirectoryId]);
 
   if (loading) {
     return (

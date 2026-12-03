@@ -1,5 +1,5 @@
-import { unzipSync, zipSync, strFromU8, strToU8, type Zippable } from 'fflate';
-import type { VaultXlsxFile, XlsxPreviewData } from '@/types/portal';
+import { unzipSync, strFromU8 } from 'fflate';
+import type { XlsxPreviewData } from '@/types/portal';
 import { isSupabaseConfigured, supabase, supabaseAnonKey, supabaseUrl } from '@/lib/supabase';
 
 export const VAULT_BUCKET = 'ledger-vault';
@@ -59,16 +59,6 @@ async function saveLocalVaultBlob(storagePath: string, blob: Blob): Promise<void
     tx.objectStore(IDB_STORE).put(blob, storagePath);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('Failed saving workbook to local IndexedDB'));
-  });
-}
-
-async function loadLocalVaultBlob(storagePath: string): Promise<Blob | null> {
-  const db = await openBlobDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readonly');
-    const req = tx.objectStore(IDB_STORE).get(storagePath);
-    req.onsuccess = () => resolve((req.result as Blob | undefined) ?? null);
-    req.onerror = () => reject(req.error ?? new Error('Failed reading workbook from local IndexedDB'));
   });
 }
 
@@ -325,64 +315,6 @@ export async function previewXlsxFirst20Rows(
   };
 }
 
-function xmlEsc(str: string): string {
-  return (str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function colRef(colIdx0: number, row1: number): string {
-  let n = colIdx0 + 1;
-  let col = '';
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    col = String.fromCharCode(65 + rem) + col;
-    n = Math.floor((n - 1) / 26);
-  }
-  return `${col}${row1}`;
-}
-
-function buildFallbackWorkbookBlob(sheetName: string, rows: string[][]): Blob {
-  const safeSheet = xmlEsc((sheetName || 'Sheet1').slice(0, 31));
-  const rowsXml = rows
-    .map(
-      (r, rIdx) =>
-        `<row r="${rIdx + 1}">${r
-          .map(
-            (val, cIdx) =>
-              `<c r="${colRef(cIdx, rIdx + 1)}" t="inlineStr"><is><t>${xmlEsc(val)}</t></is></c>`
-          )
-          .join('')}</row>`
-    )
-    .join('');
-
-  const files: Zippable = {
-    '[Content_Types].xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`
-    ),
-    '_rels/.rels': strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`
-    ),
-    'xl/workbook.xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${safeSheet}" sheetId="1" r:id="rId1"/></sheets></workbook>`
-    ),
-    'xl/_rels/workbook.xml.rels': strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`
-    ),
-    'xl/worksheets/sheet1.xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsXml}</sheetData></worksheet>`
-    ),
-  };
-
-  const zipped = zipSync(files, { level: 0 });
-  return new Blob([new Uint8Array(zipped)], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
-}
-
 /**
  * Uploads directly from the browser to Supabase Storage (`ledger-vault`) via XHR
  * so real-time byte progress is tracked and Vercel's 4.5MB serverless limit is completely bypassed.
@@ -463,38 +395,6 @@ export async function uploadXlsxDirectToVault(params: {
     xhr.onabort = () => reject(new Error('Upload cancelled.'));
     xhr.send(file);
   });
-}
-
-export async function downloadVaultXlsxBlob(fileRecord: VaultXlsxFile): Promise<Blob> {
-  if (!isSupabaseConfigured || !supabase) {
-    const localBlob = await loadLocalVaultBlob(fileRecord.storagePath);
-    if (localBlob) return localBlob;
-
-    return buildFallbackWorkbookBlob(fileRecord.sheetName || 'Sheet1', [
-      fileRecord.previewHeaders,
-      ...fileRecord.previewRows,
-    ]);
-  }
-
-  const { data, error } = await supabase.storage
-    .from(fileRecord.bucketName || VAULT_BUCKET)
-    .download(fileRecord.storagePath);
-  if (error || !data) {
-    throw new Error(error?.message || 'Unable to download workbook from Supabase Storage.');
-  }
-  return data;
-}
-
-export function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const safeName = sanitizeFilename(fileName);
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = safeName;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function removeVaultStorageObject(storagePath: string, bucket = VAULT_BUCKET): Promise<void> {
