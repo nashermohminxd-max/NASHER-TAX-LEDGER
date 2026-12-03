@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import type { LedgerMode, LedgerRow } from '../types/tax';
 import {
@@ -8,6 +8,24 @@ import {
   getRowFilingYear,
   type FilingMonth,
 } from '../utils/taxEngine';
+
+const QUARTERS: ReadonlyArray<{
+  q: 1 | 2 | 3 | 4;
+  label: string;
+  range: string;
+  months: readonly FilingMonth[];
+}> = [
+  { q: 1, label: 'Q1', range: 'JAN–MAR', months: ['JANUARY', 'FEBRUARY', 'MARCH'] },
+  { q: 2, label: 'Q2', range: 'APR–JUN', months: ['APRIL', 'MAY', 'JUNE'] },
+  { q: 3, label: 'Q3', range: 'JUL–SEP', months: ['JULY', 'AUGUST', 'SEPTEMBER'] },
+  { q: 4, label: 'Q4', range: 'OCT–DEC', months: ['OCTOBER', 'NOVEMBER', 'DECEMBER'] },
+];
+
+function getQuarterForMonth(month: string): 1 | 2 | 3 | 4 | null {
+  const upper = month.trim().toUpperCase();
+  const found = QUARTERS.find((item) => item.months.includes(upper as FilingMonth));
+  return found ? found.q : null;
+}
 
 interface MonthCoverBarProps {
   mode: LedgerMode;
@@ -34,6 +52,16 @@ export const MonthCoverBar: React.FC<MonthCoverBarProps> = ({
 }) => {
   const [addingYear, setAddingYear] = useState(false);
   const [newYearInput, setNewYearInput] = useState('');
+  const [selectedQuarter, setSelectedQuarter] = useState<1 | 2 | 3 | 4>(
+    () => getQuarterForMonth(monthCover) ?? 1
+  );
+
+  useEffect(() => {
+    const q = getQuarterForMonth(monthCover);
+    if (q) setSelectedQuarter(q);
+  }, [monthCover]);
+
+  const activeQuarterDef = QUARTERS.find((q) => q.q === selectedQuarter) ?? QUARTERS[0];
 
   const handleConfirmAddYear = (e: React.FormEvent) => {
     e.preventDefault();
@@ -205,55 +233,108 @@ export const MonthCoverBar: React.FC<MonthCoverBarProps> = ({
           </span>
         </div>
 
-        {/* Center: All + 12-Month Grid (Mobile 4x3) / Flex Strip (Desktop) */}
-        <div className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-1 w-full lg:flex-1 min-w-0">
-          <button
-            type="button"
-            onClick={() => onChangeMonthCover('ALL')}
-            className={`col-span-4 sm:col-span-1 inline-flex h-9 sm:h-8 items-center justify-center rounded-lg px-2.5 text-xs sm:text-[11px] font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              monthCover === 'ALL'
-                ? 'bg-[#18181B] text-white'
-                : 'bg-[#F4F8FD] text-slate-700 hover:bg-[#E7F0FC] hover:text-[#0B4DA2]'
-            }`}
-          >
-            ALL MONTHS ({yearTotalActive})
-          </button>
+        {/* Center: All + Q1–Q4 + Active Quarter Months */}
+        <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5 w-full lg:flex-1 min-w-0">
+          <div className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-1">
+            <button
+              type="button"
+              onClick={() => onChangeMonthCover('ALL')}
+              className={`col-span-4 sm:col-span-1 inline-flex h-9 sm:h-8 items-center justify-center rounded-lg px-2.5 text-xs sm:text-[11px] font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                monthCover === 'ALL'
+                  ? 'bg-[#18181B] text-white'
+                  : 'bg-[#F4F8FD] text-slate-700 hover:bg-[#E7F0FC] hover:text-[#0B4DA2]'
+              }`}
+            >
+              ALL ({yearTotalActive})
+            </button>
 
-          {FILING_MONTHS.map((m) => {
-            const count = monthCounts.get(m) ?? { active: 0, other: 0 };
-            const isSelected = monthCover === m;
-            const hasRows = count.active > 0;
-            const hasOther = count.other > 0;
+            {QUARTERS.map((qtr) => {
+              const qtrActiveCount = qtr.months.reduce(
+                (sum, m) => sum + (monthCounts.get(m)?.active ?? 0),
+                0
+              );
+              const qtrHasOther = qtr.months.some((m) => (monthCounts.get(m)?.other ?? 0) > 0);
+              const isQuarterActive =
+                monthCover !== 'ALL' && getQuarterForMonth(monthCover) === qtr.q;
+              const isQuarterExpanded = selectedQuarter === qtr.q;
 
-            return (
-              <button
-                key={m}
-                type="button"
-                onClick={() => onChangeMonthCover(m)}
-                title={`${m}${yearCover !== 'ALL' ? ` ${yearCover}` : ''}: ${count.active} ${mode === 'SALES' ? 'SALES' : 'EXPENSES'} rows, ${count.other} ${mode === 'SALES' ? 'EXPENSES' : 'SALES'} rows`}
-                className={`inline-flex h-9 sm:h-8 items-center justify-center gap-1 rounded-lg border px-2 text-xs sm:text-[11px] font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isSelected
-                    ? 'border-[#0B4DA2] bg-[#0B4DA2] text-white shadow-xs'
-                    : hasRows
-                    ? 'border-[#C5DAF5] bg-[#E7F0FC] text-[#0B4DA2] hover:bg-[#D7E7FA]'
-                    : hasOther
-                    ? 'border-slate-200 bg-slate-100/90 text-slate-700 hover:border-[#0B4DA2]/35 hover:bg-[#E7F0FC] hover:text-[#0B4DA2]'
-                    : 'border-slate-200/80 bg-white/90 text-slate-700 hover:border-[#0B4DA2]/40 hover:bg-[#E7F0FC] hover:text-[#0B4DA2]'
-                }`}
-              >
-                <span>{MONTH_SHORT_LABELS[m]}</span>
-                {hasRows && (
-                  <span
-                    className={`inline-flex items-center justify-center rounded px-1 text-[10px] leading-tight tabular-nums-mono ${
-                      isSelected ? 'bg-white/20 text-white' : 'bg-white/90 text-[#0B4DA2]'
-                    }`}
-                  >
-                    {count.active}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+              return (
+                <button
+                  key={qtr.q}
+                  type="button"
+                  onClick={() => {
+                    setSelectedQuarter(qtr.q);
+                    if (!qtr.months.includes(monthCover as FilingMonth)) {
+                      onChangeMonthCover(qtr.months[0]);
+                    }
+                  }}
+                  title={`${qtr.label} (${qtr.range})${yearCover !== 'ALL' ? ` ${yearCover}` : ''}: ${qtrActiveCount} ${mode === 'SALES' ? 'SALES' : 'EXPENSES'} rows`}
+                  className={`inline-flex h-9 sm:h-8 items-center justify-center gap-1 rounded-lg border px-2.5 text-xs sm:text-[11px] font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isQuarterActive
+                      ? 'border-[#0B4DA2] bg-[#0B4DA2] text-white shadow-xs'
+                      : isQuarterExpanded
+                      ? 'border-[#0B4DA2]/50 bg-[#E7F0FC] text-[#0B4DA2]'
+                      : qtrActiveCount > 0
+                      ? 'border-[#C5DAF5] bg-[#E7F0FC]/80 text-[#0B4DA2] hover:bg-[#D7E7FA]'
+                      : qtrHasOther
+                      ? 'border-slate-200 bg-slate-100/90 text-slate-700 hover:border-[#0B4DA2]/35 hover:bg-[#E7F0FC] hover:text-[#0B4DA2]'
+                      : 'border-slate-200/80 bg-white/90 text-slate-700 hover:border-[#0B4DA2]/40 hover:bg-[#E7F0FC] hover:text-[#0B4DA2]'
+                  }`}
+                >
+                  <span>{qtr.label}</span>
+                  {qtrActiveCount > 0 && (
+                    <span
+                      className={`inline-flex items-center justify-center rounded px-1 text-[10px] leading-tight tabular-nums-mono ${
+                        isQuarterActive ? 'bg-white/20 text-white' : 'bg-white/90 text-[#0B4DA2]'
+                      }`}
+                    >
+                      {qtrActiveCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <span className="hidden sm:inline-block h-4 w-px bg-slate-200/90 mx-0.5" aria-hidden="true" />
+
+          <div className="grid grid-cols-3 gap-1.5 sm:inline-flex sm:items-center sm:gap-1 rounded-xl border border-slate-200/80 bg-[#F4F8FD]/70 p-0.5">
+            {activeQuarterDef.months.map((m) => {
+              const count = monthCounts.get(m) ?? { active: 0, other: 0 };
+              const isSelected = monthCover === m;
+              const hasRows = count.active > 0;
+              const hasOther = count.other > 0;
+
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onChangeMonthCover(m)}
+                  title={`${m}${yearCover !== 'ALL' ? ` ${yearCover}` : ''}: ${count.active} ${mode === 'SALES' ? 'SALES' : 'EXPENSES'} rows, ${count.other} ${mode === 'SALES' ? 'EXPENSES' : 'SALES'} rows`}
+                  className={`inline-flex h-8 sm:h-7 items-center justify-center gap-1 rounded-lg px-2.5 text-xs sm:text-[11px] font-semibold leading-normal transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#18181B] text-white shadow-xs'
+                      : hasRows
+                      ? 'bg-white text-[#0B4DA2] hover:bg-[#E7F0FC]'
+                      : hasOther
+                      ? 'bg-white/60 text-slate-700 hover:bg-white hover:text-[#0B4DA2]'
+                      : 'text-slate-600 hover:bg-white hover:text-[#0B4DA2]'
+                  }`}
+                >
+                  <span>{MONTH_SHORT_LABELS[m]}</span>
+                  {hasRows && (
+                    <span
+                      className={`inline-flex items-center justify-center rounded px-1 text-[10px] leading-tight tabular-nums-mono ${
+                        isSelected ? 'bg-white/20 text-white' : 'bg-[#E7F0FC] text-[#0B4DA2]'
+                      }`}
+                    >
+                      {count.active}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Right: Active Cover Readout (Desktop) */}

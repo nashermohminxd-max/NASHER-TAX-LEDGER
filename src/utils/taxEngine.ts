@@ -138,7 +138,11 @@ export function rowMatchesPeriod(
   return true;
 }
 
-export function getDefaultDateForCover(monthCover: string, yearCover: string): string {
+export function getDefaultDateForCover(
+  monthCover: string,
+  yearCover: string,
+  mode: LedgerMode = 'PURCHASES'
+): string {
   const now = new Date();
   const targetYear =
     yearCover && yearCover !== 'ALL' && /^\d{4}$/.test(yearCover)
@@ -146,6 +150,12 @@ export function getDefaultDateForCover(monthCover: string, yearCover: string): s
       : now.getFullYear();
 
   const mIdx = FILING_MONTHS.indexOf(monthCover.trim().toUpperCase() as FilingMonth);
+  if (mode === 'SALES') {
+    const resolvedMonthIdx = mIdx >= 0 ? mIdx : now.getMonth();
+    const endDay = new Date(targetYear, resolvedMonthIdx + 1, 0).getDate();
+    return `${resolvedMonthIdx + 1}/${endDay}/${targetYear}`;
+  }
+
   if (mIdx < 0) {
     if (targetYear === now.getFullYear()) {
       return `${now.getMonth() + 1}/${now.getDate()}/${now.getFullYear()}`;

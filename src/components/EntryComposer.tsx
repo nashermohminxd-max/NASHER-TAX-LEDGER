@@ -117,6 +117,13 @@ function draftFromRow(row: LedgerRow): SplitLineDraft {
   const isVatable = (row.grossOfVat ?? 0) > 0;
   const realSum = round2((row.nonVatExempt ?? 0) + (row.grossOfVat ?? 0));
   const ewtVal = getActiveEwtAmount(row);
+  const expectedExVatTotal = round2((row.nonVatExempt ?? 0) + (row.netOfVat ?? 0));
+  const expectedGrossTotal = round2((row.nonVatExempt ?? 0) + (row.grossOfVat ?? 0));
+  const isPurchasesBackward =
+    Boolean(row.manualOverride) &&
+    row.total !== null &&
+    Math.abs(row.total - expectedExVatTotal) <= 0.05 &&
+    Math.abs(row.total - expectedGrossTotal) > 0.05;
   return {
     key: row.id,
     category: row.category,
@@ -131,6 +138,7 @@ function draftFromRow(row: LedgerRow): SplitLineDraft {
     rawWtVat5: formatPlainInput(row.wtVat5),
     applyGovtVat5: row.applyGovtVat5,
     manualOverride: row.manualOverride,
+    purchasesBackwardMode: isPurchasesBackward,
     particular: row.particular ?? '',
     accountTitle: row.accountTitle ?? '',
     nonVatExempt: row.nonVatExempt,
@@ -169,6 +177,46 @@ function computePurchasesEwt(
   };
 }
 
+function computeSalesWht(
+  category: TransactionCategory,
+  entityType: EntityType,
+  applyGovtVat5: boolean,
+  nonVat: number | null,
+  netOfVat: number | null
+): {
+  wtGoods1: number | null;
+  wtServices2: number | null;
+  wtRental5: number | null;
+  wtVat5: number | null;
+  rawEwt: string;
+  rawWtVat5: string;
+} {
+  const taxBase = round2((nonVat ?? 0) + (netOfVat ?? 0));
+  if (taxBase <= 0 || category === 'N/A') {
+    return {
+      wtGoods1: null,
+      wtServices2: null,
+      wtRental5: null,
+      wtVat5: null,
+      rawEwt: '',
+      rawWtVat5: '',
+    };
+  }
+  const wtGoods1 = category === 'GOODS' ? round2(taxBase * 0.01) : null;
+  const wtServices2 = category === 'SERVICES' ? round2(taxBase * 0.02) : null;
+  const wtRental5 = category === 'RENTAL' ? round2(taxBase * 0.05) : null;
+  const wtVat5 = entityType === 'GOVT' && applyGovtVat5 ? round2(taxBase * 0.05) : null;
+  const activeVal = wtGoods1 ?? wtServices2 ?? wtRental5;
+  return {
+    wtGoods1,
+    wtServices2,
+    wtRental5,
+    wtVat5,
+    rawEwt: formatPlainInput(activeVal),
+    rawWtVat5: formatPlainInput(wtVat5),
+  };
+}
+
 export const EntryComposer: React.FC<EntryComposerProps> = ({
   clientKey,
   mode,
@@ -187,11 +235,11 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   onSaveRows,
 }) => {
   const [entryType, setEntryType] = useState<'SINGLE' | 'SPLIT'>('SINGLE');
-  const [date, setDate] = useState<string>(() => getDefaultDateForCover(coveredMonth, coveredYear));
+  const [date, setDate] = useState<string>(() => getDefaultDateForCover(coveredMonth, coveredYear, mode));
   const [month, setMonth] = useState<string>(() =>
     coveredMonth !== 'ALL'
       ? coveredMonth
-      : deriveMonthFromDate(toIsoDateInput(getDefaultDateForCover(coveredMonth, coveredYear))) || 'JANUARY'
+      : deriveMonthFromDate(toIsoDateInput(getDefaultDateForCover(coveredMonth, coveredYear, mode))) || 'JANUARY'
   );
   const [tin, setTin] = useState<string>('');
   const [payor, setPayor] = useState<string>('');
@@ -219,13 +267,28 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   const tinInputRef = useRef<HTMLInputElement>(null);
   const amountInputRef = useRef<HTMLInputElement>(null);
   const accountDropdownRef = useRef<HTMLDivElement>(null);
+  const [autofillSessionSalt, setAutofillSessionSalt] = useState<string>(() =>
+    Math.random().toString(36).slice(2, 8)
+  );
+
+  const noSuggestProps = (fieldKey: string) => ({
+    name: `tl-${fieldKey}-${autofillSessionSalt}`,
+    autoComplete: 'new-password' as const,
+    autoCorrect: 'off' as const,
+    autoCapitalize: 'off' as const,
+    'aria-autocomplete': 'none' as const,
+    'data-lpignore': 'true',
+    'data-1p-ignore': 'true',
+    'data-bwignore': 'true',
+    'data-form-type': 'other',
+  });
 
   const entityLabel = mode === 'SALES' ? 'PAYOR' : 'PAYEE/SUPPLIER';
   const displayModeLabel = modeLabel ?? (mode === 'PURCHASES' ? 'EXPENSES' : 'SALES');
 
   // Reset form drafts whenever active client directory switches
   useEffect(() => {
-    const nextDate = getDefaultDateForCover(coveredMonth, coveredYear);
+    const nextDate = getDefaultDateForCover(coveredMonth, coveredYear, mode);
     setDate(nextDate);
     setMonth(
       coveredMonth !== 'ALL'
@@ -257,13 +320,13 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       const monthMatches = prevMonth === targetMonth;
       const yearMatches = coveredYear === 'ALL' || prevYear === coveredYear;
       if (monthMatches && yearMatches) return prevDate;
-      return getDefaultDateForCover(coveredMonth, coveredYear);
+      return getDefaultDateForCover(coveredMonth, coveredYear, mode);
     });
     setMonth((prevMonth) => {
       if (coveredMonth !== 'ALL') return coveredMonth;
-      return prevMonth || deriveMonthFromDate(getDefaultDateForCover(coveredMonth, coveredYear)) || 'JANUARY';
+      return prevMonth || deriveMonthFromDate(getDefaultDateForCover(coveredMonth, coveredYear, mode)) || 'JANUARY';
     });
-  }, [coveredMonth, coveredYear, editingRow]);
+  }, [coveredMonth, coveredYear, editingRow, mode]);
 
   // Populate when editing an existing row
   useEffect(() => {
@@ -290,6 +353,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   // Recompute lines when switching SALES <-> PURCHASES
   useEffect(() => {
     if (!editingRow) {
+      if (mode === 'SALES') {
+        const target = coveredMonth !== 'ALL' ? coveredMonth : month;
+        setDate(getDefaultDateForCover(target, coveredYear, 'SALES'));
+      }
       setLines((prev) =>
         prev.map((ln) => {
           const safeCat: TransactionCategory =
@@ -422,6 +489,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       return {
         ...ln,
         manualOverride: true,
+        purchasesBackwardMode: false,
         rawNetOfVat: formatPlainInput(ln.netOfVat),
         rawVat: formatPlainInput(ln.vat),
         rawTotal: formatPlainInput(ln.total),
@@ -435,6 +503,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     return {
       ...ln,
       manualOverride: true,
+      purchasesBackwardMode: true,
       total: nextTotal,
       rawTotal: formatPlainInput(nextTotal),
       rawVat: formatPlainInput(ln.vat),
@@ -451,17 +520,25 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
         if (override) {
           return prepareLineForManualBackward(ln);
         }
-        return recomputeDraftLine({ ...ln, manualOverride: false }, privateOrGovt, withholdingAgent);
+        return recomputeDraftLine(
+          { ...ln, manualOverride: false, purchasesBackwardMode: false },
+          privateOrGovt,
+          withholdingAgent
+        );
       })
     );
   };
 
-  const updateLine = (key: string, patch: Partial<SplitLineDraft>) => {
+  const updateLine = (
+    key: string,
+    patch: Partial<SplitLineDraft>,
+    options?: { skipRecompute?: boolean }
+  ) => {
     setLines((prev) =>
       prev.map((ln) => {
         if (ln.key !== key) return ln;
         const merged = { ...ln, ...patch };
-        if (autoCalcEnabled && !merged.manualOverride) {
+        if (!options?.skipRecompute && autoCalcEnabled && !merged.manualOverride) {
           return recomputeDraftLine(merged, privateOrGovt, withholdingAgent);
         }
         if (mode === 'PURCHASES' && patch.category !== undefined) {
@@ -473,7 +550,17 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
           );
           return { ...merged, ...ewt };
         }
-        if (mode === 'SALES' && patch.category !== undefined) {
+        if (mode === 'SALES' && (patch.category !== undefined || patch.applyGovtVat5 !== undefined)) {
+          if (autoCalcEnabled) {
+            const wht = computeSalesWht(
+              merged.category,
+              privateOrGovt,
+              merged.applyGovtVat5,
+              merged.nonVatExempt,
+              merged.netOfVat
+            );
+            return { ...merged, ...wht };
+          }
           return { ...merged, rawEwt: formatPlainInput(getActiveEwtAmount(merged)) };
         }
         return merged;
@@ -509,10 +596,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   const handleRealAmountChange = (ln: SplitLineDraft, val: string) => {
     const realAmt = parseAmount(val);
     const nonVatAmt = parseAmount(ln.rawNonVat);
-    const isManualPurchases = ln.manualOverride || !autoCalcEnabled;
+    const isManualBackwardPurchases = Boolean(ln.purchasesBackwardMode) || !autoCalcEnabled;
 
     if (val.trim() === '') {
-      if (isManualPurchases) {
+      if (isManualBackwardPurchases) {
         updateLine(ln.key, {
           rawRealAmount: '',
           rawAmount: '',
@@ -536,7 +623,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       return;
     }
 
-    if (isManualPurchases) {
+    if (isManualBackwardPurchases) {
       if (realAmt !== null) {
         const grossVal = round2(Math.max(0, realAmt - (nonVatAmt ?? 0)));
         const netVal = round2(Math.max(0, grossVal - (ln.vat ?? 0)));
@@ -568,9 +655,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
   const handleNonVatChange = (ln: SplitLineDraft, val: string) => {
     const nonVatAmt = parseAmount(val);
-    const isManualPurchases = mode === 'PURCHASES' && (ln.manualOverride || !autoCalcEnabled);
+    const isManualBackwardPurchases =
+      mode === 'PURCHASES' && (Boolean(ln.purchasesBackwardMode) || !autoCalcEnabled);
 
-    if (isManualPurchases) {
+    if (isManualBackwardPurchases) {
       const netVal = ln.netOfVat;
       const vatVal = ln.vat;
       const grossVal =
@@ -607,6 +695,41 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       return;
     }
 
+    if (ln.manualOverride && autoCalcEnabled) {
+      const nextTotal =
+        nonVatAmt !== null || ln.grossOfVat !== null
+          ? round2((nonVatAmt ?? 0) + (ln.grossOfVat ?? 0))
+          : ln.total;
+      if (mode === 'PURCHASES') {
+        const ewt = computePurchasesEwt(ln.category, withholdingAgent, nonVatAmt, ln.netOfVat);
+        updateLine(
+          ln.key,
+          {
+            rawNonVat: val,
+            nonVatExempt: nonVatAmt,
+            total: nextTotal,
+            rawTotal: formatPlainInput(nextTotal),
+            ...ewt,
+          },
+          { skipRecompute: true }
+        );
+      } else {
+        const wht = computeSalesWht(ln.category, privateOrGovt, ln.applyGovtVat5, nonVatAmt, ln.netOfVat);
+        updateLine(
+          ln.key,
+          {
+            rawNonVat: val,
+            nonVatExempt: nonVatAmt,
+            total: nextTotal,
+            rawTotal: formatPlainInput(nextTotal),
+            ...wht,
+          },
+          { skipRecompute: true }
+        );
+      }
+      return;
+    }
+
     updateLine(ln.key, {
       rawNonVat: val,
       nonVatExempt: nonVatAmt,
@@ -616,9 +739,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   const handleGrossAmountChange = (ln: SplitLineDraft, val: string) => {
     const grossAmt = parseAmount(val);
     const nonVatAmt = parseAmount(ln.rawNonVat);
-    const isManualPurchases = mode === 'PURCHASES' && (ln.manualOverride || !autoCalcEnabled);
+    const isManualBackwardPurchases =
+      mode === 'PURCHASES' && (Boolean(ln.purchasesBackwardMode) || !autoCalcEnabled);
 
-    if (isManualPurchases) {
+    if (isManualBackwardPurchases) {
       const netVal = grossAmt !== null ? round2(Math.max(0, grossAmt - (ln.vat ?? 0))) : null;
       const nextTotal =
         nonVatAmt !== null || netVal !== null ? round2((nonVatAmt ?? 0) + (netVal ?? 0)) : null;
@@ -655,9 +779,13 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   };
 
   const handleNetOfVatChange = (ln: SplitLineDraft, val: string) => {
-    const netVal = parseAmount(val);
-    if (mode === 'PURCHASES') {
-      const nonVatAmt = parseAmount(ln.rawNonVat);
+    const parsedNet = parseAmount(val);
+    const netVal = parsedNet !== null && parsedNet > 0 ? round2(parsedNet) : null;
+    const nonVatAmt = parseAmount(ln.rawNonVat);
+    const isManualBackwardPurchases =
+      mode === 'PURCHASES' && (Boolean(ln.purchasesBackwardMode) || !autoCalcEnabled);
+
+    if (isManualBackwardPurchases) {
       const vatVal = ln.vat;
       const nextTotal =
         nonVatAmt !== null || netVal !== null ? round2((nonVatAmt ?? 0) + (netVal ?? 0)) : null;
@@ -665,40 +793,136 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
         vatVal !== null || nextTotal !== null ? round2((vatVal ?? 0) + (nextTotal ?? 0)) : null;
       const grossVal = realAmt !== null ? round2(Math.max(0, realAmt - (nonVatAmt ?? 0))) : null;
       const ewt = computePurchasesEwt(ln.category, withholdingAgent, nonVatAmt, netVal);
-      updateLine(ln.key, {
-        rawNetOfVat: val,
-        netOfVat: netVal,
-        total: nextTotal,
-        rawTotal: formatPlainInput(nextTotal),
-        rawRealAmount: formatPlainInput(realAmt),
-        grossOfVat: grossVal && grossVal > 0 ? grossVal : null,
-        rawAmount: formatPlainInput(grossVal),
-        ...ewt,
-      });
+      updateLine(
+        ln.key,
+        {
+          rawNetOfVat: val,
+          netOfVat: netVal,
+          total: nextTotal,
+          rawTotal: formatPlainInput(nextTotal),
+          rawRealAmount: formatPlainInput(realAmt),
+          grossOfVat: grossVal && grossVal > 0 ? grossVal : null,
+          rawAmount: formatPlainInput(grossVal),
+          ...ewt,
+        },
+        { skipRecompute: true }
+      );
       return;
     }
-    updateLine(ln.key, { rawNetOfVat: val, netOfVat: netVal });
+
+    if (autoCalcEnabled && !ln.manualOverride) {
+      const vatVal = netVal !== null ? round2(netVal * 0.12) : null;
+      const grossVal = netVal !== null && vatVal !== null ? round2(netVal + vatVal) : null;
+      const nextTotal =
+        nonVatAmt !== null || grossVal !== null
+          ? round2((nonVatAmt ?? 0) + (grossVal ?? 0))
+          : null;
+
+      const basePatch: Partial<SplitLineDraft> = {
+        taxStatus: netVal !== null ? 'VATABLE' : 'NON_VAT',
+        rawNetOfVat: val,
+        netOfVat: netVal,
+        vat: vatVal,
+        rawVat: formatPlainInput(vatVal),
+        grossOfVat: grossVal,
+        rawAmount: formatPlainInput(grossVal),
+        total: nextTotal,
+        rawTotal: formatPlainInput(nextTotal),
+        manualOverride: false,
+      };
+
+      if (mode === 'PURCHASES') {
+        const ewt = computePurchasesEwt(ln.category, withholdingAgent, nonVatAmt, netVal);
+        if ((ln.rawRealAmount ?? '').trim() !== '') {
+          basePatch.rawRealAmount = formatPlainInput(nextTotal);
+        }
+        updateLine(ln.key, { ...basePatch, ...ewt }, { skipRecompute: true });
+      } else {
+        const wht = computeSalesWht(
+          ln.category,
+          privateOrGovt,
+          ln.applyGovtVat5,
+          nonVatAmt,
+          netVal
+        );
+        updateLine(ln.key, { ...basePatch, ...wht }, { skipRecompute: true });
+      }
+      return;
+    }
+
+    if (mode === 'PURCHASES') {
+      const ewt = computePurchasesEwt(ln.category, withholdingAgent, nonVatAmt, netVal);
+      updateLine(
+        ln.key,
+        {
+          rawNetOfVat: val,
+          netOfVat: netVal,
+          manualOverride: true,
+          ...ewt,
+        },
+        { skipRecompute: true }
+      );
+      return;
+    }
+
+    if (autoCalcEnabled) {
+      const wht = computeSalesWht(
+        ln.category,
+        privateOrGovt,
+        ln.applyGovtVat5,
+        nonVatAmt,
+        netVal
+      );
+      updateLine(
+        ln.key,
+        {
+          rawNetOfVat: val,
+          netOfVat: netVal,
+          manualOverride: true,
+          ...wht,
+        },
+        { skipRecompute: true }
+      );
+      return;
+    }
+
+    updateLine(
+      ln.key,
+      {
+        rawNetOfVat: val,
+        netOfVat: netVal,
+        manualOverride: true,
+      },
+      { skipRecompute: true }
+    );
   };
 
   const handleVatChange = (ln: SplitLineDraft, val: string) => {
     const vatVal = parseAmount(val);
-    if (mode === 'PURCHASES') {
+    const isManualBackwardPurchases =
+      mode === 'PURCHASES' && (Boolean(ln.purchasesBackwardMode) || !autoCalcEnabled);
+
+    if (isManualBackwardPurchases) {
       const nonVatAmt = parseAmount(ln.rawNonVat);
       if (vatVal === null) {
         const nextTotal = nonVatAmt !== null ? round2(nonVatAmt) : null;
         const ewt = computePurchasesEwt(ln.category, withholdingAgent, nonVatAmt, null);
-        updateLine(ln.key, {
-          rawVat: val,
-          vat: null,
-          netOfVat: null,
-          rawNetOfVat: '',
-          grossOfVat: null,
-          rawAmount: '',
-          total: nextTotal,
-          rawTotal: formatPlainInput(nextTotal),
-          rawRealAmount: formatPlainInput(nextTotal),
-          ...ewt,
-        });
+        updateLine(
+          ln.key,
+          {
+            rawVat: val,
+            vat: null,
+            netOfVat: null,
+            rawNetOfVat: '',
+            grossOfVat: null,
+            rawAmount: '',
+            total: nextTotal,
+            rawTotal: formatPlainInput(nextTotal),
+            rawRealAmount: formatPlainInput(nextTotal),
+            ...ewt,
+          },
+          { skipRecompute: true }
+        );
         return;
       }
 
@@ -707,21 +931,34 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       const nextTotal = round2((nonVatAmt ?? 0) + netVal);
       const realAmt = round2(vatVal + nextTotal);
       const ewt = computePurchasesEwt(ln.category, withholdingAgent, nonVatAmt, netVal);
-      updateLine(ln.key, {
-        rawVat: val,
-        vat: vatVal,
-        netOfVat: netVal,
-        rawNetOfVat: formatPlainInput(netVal),
-        grossOfVat: grossVal,
-        rawAmount: formatPlainInput(grossVal),
-        total: nextTotal,
-        rawTotal: formatPlainInput(nextTotal),
-        rawRealAmount: formatPlainInput(realAmt),
-        ...ewt,
-      });
+      updateLine(
+        ln.key,
+        {
+          rawVat: val,
+          vat: vatVal,
+          netOfVat: netVal,
+          rawNetOfVat: formatPlainInput(netVal),
+          grossOfVat: grossVal,
+          rawAmount: formatPlainInput(grossVal),
+          total: nextTotal,
+          rawTotal: formatPlainInput(nextTotal),
+          rawRealAmount: formatPlainInput(realAmt),
+          ...ewt,
+        },
+        { skipRecompute: true }
+      );
       return;
     }
-    updateLine(ln.key, { rawVat: val, vat: vatVal });
+
+    updateLine(
+      ln.key,
+      {
+        rawVat: val,
+        vat: vatVal,
+        manualOverride: true,
+      },
+      { skipRecompute: true }
+    );
   };
 
   const handleTotalChange = (ln: SplitLineDraft, val: string) => {
@@ -844,7 +1081,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   };
 
   const resetFormAfterSave = () => {
-    const nextDate = getDefaultDateForCover(coveredMonth, coveredYear);
+    const nextDate = getDefaultDateForCover(coveredMonth, coveredYear, mode);
     setDate(nextDate);
     setMonth(
       coveredMonth !== 'ALL'
@@ -861,11 +1098,12 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     setLines([createDraftLine('GOODS', 'PRIVATE', 'VATABLE')]);
     setFormError('');
     setTinAutofilled(false);
+    setAutofillSessionSalt(Math.random().toString(36).slice(2, 8));
     tinInputRef.current?.focus();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
     setFormError('');
 
     if (!date.trim()) {
@@ -881,6 +1119,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       (ln) =>
         parseAmount(ln.rawNonVat) !== null ||
         parseAmount(ln.rawAmount) !== null ||
+        parseAmount(ln.rawNetOfVat) !== null ||
+        parseAmount(ln.rawVat) !== null ||
         (ln.total ?? 0) > 0 ||
         parseAmount(ln.rawActual) !== null
     );
@@ -954,6 +1194,26 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       ? ['N/A', 'GOODS', 'SERVICES', 'RENTAL']
       : ['GOODS', 'SERVICES', 'RENTAL'];
 
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.key !== 'Enter' ||
+      e.defaultPrevented ||
+      e.shiftKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    ) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const tag = target.tagName;
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (openAccountDropdownKey) return;
+    e.preventDefault();
+    handleSubmit();
+  };
+
   return (
     <section className="rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
       {/* Header Bar */}
@@ -978,7 +1238,11 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                 if (next) {
                   setLines((prev) =>
                     prev.map((ln) =>
-                      recomputeDraftLine({ ...ln, manualOverride: false }, privateOrGovt, withholdingAgent)
+                      recomputeDraftLine(
+                        { ...ln, manualOverride: false, purchasesBackwardMode: false },
+                        privateOrGovt,
+                        withholdingAgent
+                      )
                     )
                   );
                 } else if (mode === 'PURCHASES') {
@@ -1008,7 +1272,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} autoComplete="off" className="p-4 sm:p-5 space-y-4 sm:space-y-5">
+      <div onKeyDown={handleComposerKeyDown} className="p-4 sm:p-5 space-y-4 sm:space-y-5">
         {/* Shared Transaction Header */}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12 items-end">
           {/* Date */}
@@ -1019,7 +1283,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             <div className="flex items-stretch gap-1.5">
               <input
                 type="text"
-                autoComplete="off"
+                {...noSuggestProps('date')}
                 value={date}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1081,7 +1345,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                 const nextMonth = e.target.value.toUpperCase();
                 setMonth(nextMonth);
                 if (!editingRow) {
-                  setDate(getDefaultDateForCover(nextMonth, coveredYear));
+                  setDate(getDefaultDateForCover(nextMonth, coveredYear, mode));
                   onChangeCoveredMonth?.(nextMonth);
                 }
               }}
@@ -1119,7 +1383,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
               <input
                 ref={tinInputRef}
                 type="text"
-                autoComplete="off"
+                {...noSuggestProps('tin')}
                 value={tin}
                 onChange={(e) => handleTinChange(e.target.value)}
                 className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
@@ -1134,7 +1398,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             </label>
             <input
               type="text"
-              autoComplete="off"
+              {...noSuggestProps('payor')}
               value={payor}
               onChange={(e) => setPayor(e.target.value)}
               className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
@@ -1190,7 +1454,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             </label>
             <input
               type="text"
-              autoComplete="off"
+              {...noSuggestProps('branch')}
               value={branchTradeName}
               onChange={(e) => setBranchTradeName(e.target.value)}
               className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
@@ -1204,7 +1468,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             </label>
             <input
               type="text"
-              autoComplete="off"
+              {...noSuggestProps('address1')}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
@@ -1218,7 +1482,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             </label>
             <input
               type="text"
-              autoComplete="off"
+              {...noSuggestProps('address2')}
               value={address2}
               onChange={(e) => setAddress2(e.target.value)}
               className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
@@ -1234,7 +1498,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                 </label>
                 <input
                   type="text"
-                  autoComplete="off"
+                  {...noSuggestProps('supporting-docs')}
                   value={supportingDocs}
                   onChange={(e) => setSupportingDocs(e.target.value)}
                   className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
@@ -1247,7 +1511,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                 </label>
                 <input
                   type="text"
-                  autoComplete="off"
+                  {...noSuggestProps('reference-no')}
                   value={referenceNo}
                   onChange={(e) => setReferenceNo(e.target.value)}
                   className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
@@ -1405,7 +1669,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           className="h-4 w-4 rounded border-slate-300 text-amber-600"
                         />
                         <span className="whitespace-nowrap">Manual Override</span>
-                        {mode === 'PURCHASES' && (ln.manualOverride || !autoCalcEnabled) && (
+                        {mode === 'PURCHASES' && (ln.purchasesBackwardMode || !autoCalcEnabled) && (
                           <span className="text-[11px] font-medium text-amber-700 whitespace-nowrap">
                             (VAT + TOTAL → Real)
                           </span>
@@ -1435,7 +1699,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         </label>
                         <input
                           type="text"
-                          autoComplete="off"
+                          {...noSuggestProps(`particular-${ln.key}`)}
                           value={ln.particular}
                           onChange={(e) => updateLine(ln.key, { particular: e.target.value })}
                           className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-amber-50/40 px-3 text-xs text-slate-900 uppercase focus:border-blue-600 focus:bg-white focus:outline-none"
@@ -1477,6 +1741,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         <div className="relative">
                           <input
                             type="text"
+                            {...noSuggestProps(`account-title-${ln.key}`)}
                             value={ln.accountTitle}
                             onFocus={() => setOpenAccountDropdownKey(ln.key)}
                             onChange={(e) => {
@@ -1574,7 +1839,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           ref={idx === 0 ? amountInputRef : undefined}
                           type="text"
                           inputMode="decimal"
-                          autoComplete="off"
+                          {...noSuggestProps(`real-amount-${ln.key}`)}
                           spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawRealAmount ?? ''}
@@ -1595,7 +1860,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         ref={mode === 'SALES' && idx === 0 ? amountInputRef : undefined}
                         type="text"
                         inputMode="decimal"
-                        autoComplete="off"
+                        {...noSuggestProps(`non-vat-${ln.key}`)}
                         spellCheck={false}
                         title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                         value={ln.rawNonVat}
@@ -1614,7 +1879,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                       <input
                         type="text"
                         inputMode="decimal"
-                        autoComplete="off"
+                        {...noSuggestProps(`gross-${ln.key}`)}
                         spellCheck={false}
                         title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                         value={ln.rawAmount}
@@ -1631,25 +1896,25 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                       <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                         NET OF VAT
                       </label>
-                      {ln.manualOverride || !autoCalcEnabled ? (
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          autoComplete="off"
-                          spellCheck={false}
-                          title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
-                          value={ln.rawNetOfVat ?? formatPlainInput(ln.netOfVat)}
-                          onChange={(e) => handleNetOfVatChange(ln, e.target.value)}
-                          onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleNetOfVatChange(ln, v))}
-                          onBlur={(e) => handleFormulaBlur(e, (v) => handleNetOfVatChange(ln, v))}
-                          placeholder="-"
-                          className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono"
-                        />
-                      ) : (
-                        <div className="h-10 sm:h-9 flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
-                          {formatAccounting(ln.netOfVat)}
-                        </div>
-                      )}
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        {...noSuggestProps(`net-of-vat-${ln.key}`)}
+                        spellCheck={false}
+                        title={
+                          mode === 'PURCHASES' && (ln.purchasesBackwardMode || !autoCalcEnabled)
+                            ? 'Backward formula: TOTAL = NON-VAT + NET, REAL AMOUNT = VAT + TOTAL · Supports =5+5'
+                            : 'Enter Net of VAT to backward-calculate Gross Amount, VAT (12%), and Total · Supports =5+5'
+                        }
+                        value={ln.rawNetOfVat ?? formatPlainInput(ln.netOfVat)}
+                        onChange={(e) => handleNetOfVatChange(ln, e.target.value)}
+                        onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleNetOfVatChange(ln, v))}
+                        onBlur={(e) => handleFormulaBlur(e, (v) => handleNetOfVatChange(ln, v))}
+                        placeholder="0.00"
+                        className={`h-10 sm:h-9 w-full rounded-lg border bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 ${
+                          ln.manualOverride || !autoCalcEnabled ? 'border-amber-300' : 'border-slate-300'
+                        }`}
+                      />
                     </div>
 
                     {/* VAT */}
@@ -1657,29 +1922,25 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                       <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                         VAT (12%)
                       </label>
-                      {ln.manualOverride || !autoCalcEnabled ? (
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          autoComplete="off"
-                          spellCheck={false}
-                          title={
-                            mode === 'PURCHASES'
-                              ? 'Backward formula: NET = VAT / 0.12, GROSS = NET + VAT, TOTAL = NON-VAT + NET, REAL AMOUNT = VAT + TOTAL · Supports =5+5'
-                              : 'Enter amount or formula like =5+5 (press Enter or Tab to compute)'
-                          }
-                          value={ln.rawVat ?? formatPlainInput(ln.vat)}
-                          onChange={(e) => handleVatChange(ln, e.target.value)}
-                          onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleVatChange(ln, v))}
-                          onBlur={(e) => handleFormulaBlur(e, (v) => handleVatChange(ln, v))}
-                          placeholder="-"
-                          className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono"
-                        />
-                      ) : (
-                        <div className="h-10 sm:h-9 flex items-center justify-end rounded-lg border border-slate-200 bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono text-slate-700">
-                          {formatAccounting(ln.vat)}
-                        </div>
-                      )}
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        {...noSuggestProps(`vat-${ln.key}`)}
+                        spellCheck={false}
+                        title={
+                          mode === 'PURCHASES' && (ln.purchasesBackwardMode || !autoCalcEnabled)
+                            ? 'Backward formula: NET = VAT / 0.12, GROSS = NET + VAT, TOTAL = NON-VAT + NET, REAL AMOUNT = VAT + TOTAL · Supports =5+5'
+                            : 'Enter VAT (12%) or formula like =5+5 (press Enter or Tab to compute)'
+                        }
+                        value={ln.rawVat ?? formatPlainInput(ln.vat)}
+                        onChange={(e) => handleVatChange(ln, e.target.value)}
+                        onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleVatChange(ln, v))}
+                        onBlur={(e) => handleFormulaBlur(e, (v) => handleVatChange(ln, v))}
+                        placeholder="0.00"
+                        className={`h-10 sm:h-9 w-full rounded-lg border bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 ${
+                          ln.manualOverride || !autoCalcEnabled ? 'border-amber-300' : 'border-slate-300'
+                        }`}
+                      />
                     </div>
 
                     {/* TOTAL */}
@@ -1691,7 +1952,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         <input
                           type="text"
                           inputMode="decimal"
-                          autoComplete="off"
+                          {...noSuggestProps(`total-${ln.key}`)}
                           spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawTotal ?? formatPlainInput(ln.total)}
@@ -1717,7 +1978,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         <input
                           type="text"
                           inputMode="decimal"
-                          autoComplete="off"
+                          {...noSuggestProps(`ewt-${ln.key}`)}
                           spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawEwt ?? formatPlainInput(getActiveEwtAmount(ln))}
@@ -1757,7 +2018,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                             <input
                               type="text"
                               inputMode="decimal"
-                              autoComplete="off"
+                              {...noSuggestProps(`wt-vat-${ln.key}`)}
                               spellCheck={false}
                               title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                               value={ln.rawWtVat5 ?? formatPlainInput(ln.wtVat5)}
@@ -1793,7 +2054,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           <input
                             type="text"
                             inputMode="decimal"
-                            autoComplete="off"
+                            {...noSuggestProps(`actual-${ln.key}`)}
                             spellCheck={false}
                             title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                             value={ln.rawActual}
@@ -1817,6 +2078,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                     <div>
                       <input
                         type="text"
+                        {...noSuggestProps(`remarks-${ln.key}`)}
                         value={ln.remarks}
                         onChange={(e) => updateLine(ln.key, { remarks: e.target.value })}
                         placeholder="Remarks (e.g., SI # / OR # / 2307 reference)"
@@ -1851,7 +2113,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
               </button>
             )}
             <button
-              type="submit"
+              type="button"
+              onClick={() => handleSubmit()}
               className="inline-flex h-11 sm:h-9 w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
@@ -1865,7 +2128,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             </button>
           </div>
         </div>
-      </form>
+      </div>
 
       {/* Account Title List Manager Modal */}
       {showAccountListModal && (

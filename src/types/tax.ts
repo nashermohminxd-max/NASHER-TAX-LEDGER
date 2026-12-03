@@ -125,6 +125,7 @@ export interface SplitLineDraft {
   rawWtVat5?: string;
   applyGovtVat5: boolean;
   manualOverride: boolean;
+  purchasesBackwardMode?: boolean;
   particular: string;
   accountTitle: string;
   nonVatExempt: number | null;
