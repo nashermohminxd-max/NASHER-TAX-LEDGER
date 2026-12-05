@@ -116,46 +116,96 @@ function normalizeHeader(s: string): string {
   return (s || '').replace(/\s+/g, ' ').trim().toUpperCase();
 }
 
+function normalizeImportedDateCell(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (/^\d{5}(?:\.\d+)?$/.test(trimmed)) {
+    const serial = Math.floor(Number(trimmed));
+    if (serial >= 20000 && serial <= 90000) {
+      const utcMs = Date.UTC(1899, 11, 30) + serial * 86400000;
+      const d = new Date(utcMs);
+      if (!Number.isNaN(d.getTime())) {
+        return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`;
+      }
+    }
+  }
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+  if (isoMatch) {
+    return `${parseInt(isoMatch[2], 10)}/${parseInt(isoMatch[3], 10)}/${isoMatch[1]}`;
+  }
+  return trimmed;
+}
+
 export interface ImportedLedgerResult {
   detectedMode: LedgerMode | null;
   rows: LedgerRow[];
   extractedTins: TinRecord[];
 }
 
-export function importFilingCsv(
-  csvText: string,
-  fallbackMode: LedgerMode
+export function importFilingMatrix(
+  matrix: string[][],
+  fallbackMode: LedgerMode,
+  sheetNameHint?: string
 ): ImportedLedgerResult {
-  const matrix = parseCsvMatrix(csvText);
   if (matrix.length === 0) {
     return { detectedMode: null, rows: [], extractedTins: [] };
   }
 
-  let detectedMode: LedgerMode | null = null;
+  const sheetHintUpper = normalizeHeader(sheetNameHint || '');
+  let detectedMode: LedgerMode | null =
+    sheetHintUpper.includes('PURCHASE') || sheetHintUpper.includes('EXPENSE')
+      ? 'PURCHASES'
+      : sheetHintUpper.includes('SALE')
+      ? 'SALES'
+      : null;
   let headerRowIdx = -1;
 
-  for (let r = 0; r < Math.min(10, matrix.length); r++) {
+  for (let r = 0; r < Math.min(25, matrix.length); r++) {
     const rowNorm = matrix[r].map(normalizeHeader);
-    if (rowNorm.includes('PURCHASES') || rowNorm.some((c) => c.includes('PAYEE/SUPPLIER') || c.includes('WITHHOLDING AGENT'))) {
+    if (
+      rowNorm.includes('PURCHASES') ||
+      rowNorm.includes('EXPENSES') ||
+      rowNorm.some(
+        (c) =>
+          c.includes('PAYEE/SUPPLIER') ||
+          c.includes('PAYEE') ||
+          c.includes('SUPPLIER') ||
+          c.includes('WITHHOLDING AGENT') ||
+          c.includes('ACCOUNT TITLE')
+      )
+    ) {
       detectedMode = 'PURCHASES';
-    } else if (rowNorm[0] === 'SALES') {
-      detectedMode = 'SALES';
+    } else if (
+      rowNorm[0] === 'SALES' ||
+      rowNorm.some((c) => c.includes('PRIVATE OR GOVT')) ||
+      (rowNorm.includes('PAYOR') && !rowNorm.some((c) => c.includes('PAYEE') || c.includes('SUPPLIER')))
+    ) {
+      if (detectedMode === null) detectedMode = 'SALES';
     }
 
     if (
       rowNorm.includes('DATE') &&
-      (rowNorm.includes('PAYOR') || rowNorm.some((c) => c.includes('PAYEE') || c.includes('SUPPLIER')))
+      (rowNorm.includes('PAYOR') ||
+        rowNorm.some((c) => c.includes('PAYEE') || c.includes('SUPPLIER') || c === 'TIN'))
     ) {
       headerRowIdx = r;
       break;
     }
   }
 
+  if (headerRowIdx < 0 && sheetNameHint) {
+    // Sheet has no recognizable ledger columns (e.g. blank or notes sheet)
+    return { detectedMode: null, rows: [], extractedTins: [] };
+  }
+
   const mode = detectedMode ?? fallbackMode;
   const mainHdr = headerRowIdx >= 0 ? matrix[headerRowIdx].map(normalizeHeader) : [];
   const prevHdr1 = headerRowIdx > 0 ? matrix[headerRowIdx - 1].map(normalizeHeader) : [];
   const prevHdr2 = headerRowIdx > 1 ? matrix[headerRowIdx - 2].map(normalizeHeader) : [];
-  const nextHdr1 = headerRowIdx >= 0 && headerRowIdx + 1 < matrix.length ? matrix[headerRowIdx + 1].map(normalizeHeader) : [];
+  const nextHdr1 =
+    headerRowIdx >= 0 && headerRowIdx + 1 < matrix.length
+      ? matrix[headerRowIdx + 1].map(normalizeHeader)
+      : [];
   const nextIsSubheader = nextHdr1.some((h) => h === '1%' || h === '2%' || h === '5%');
 
   const findCol = (
@@ -172,7 +222,13 @@ export function importFilingCsv(
 
   const isPurchasesLayout =
     mode === 'PURCHASES' ||
-    mainHdr.some((h) => h.includes('PAYEE/SUPPLIER') || h.includes('WITHHOLDING AGENT') || h.includes('ACCOUNT TITLE'));
+    mainHdr.some(
+      (h) =>
+        h.includes('PAYEE/SUPPLIER') ||
+        h.includes('WITHHOLDING AGENT') ||
+        h.includes('ACCOUNT TITLE') ||
+        h.includes('SUPPORTING DOCS')
+    );
 
   const findAddress2Col = (addrIdx: number, fallbackIdx: number): number => {
     const explicit = findCol(
@@ -192,10 +248,28 @@ export function importFilingCsv(
     return fallbackIdx;
   };
 
-  const pAddr1 = findCol((h, p1) => h.startsWith('ADDRESS') || h.includes('BRGY') || h.includes('BARANGAY') || h.includes('MUNICIPALITY') || p1.startsWith('ADDRESS') || p1.includes('BRGY'), 6);
+  const pAddr1 = findCol(
+    (h, p1) =>
+      h.startsWith('ADDRESS') ||
+      h.includes('BRGY') ||
+      h.includes('BARANGAY') ||
+      h.includes('MUNICIPALITY') ||
+      p1.startsWith('ADDRESS') ||
+      p1.includes('BRGY'),
+    6
+  );
   const pAddr2 = findAddress2Col(pAddr1, -1);
 
-  const sAddr1 = findCol((h, p1) => h.startsWith('ADDRESS') || h.includes('BRGY') || h.includes('BARANGAY') || h.includes('MUNICIPALITY') || p1.startsWith('ADDRESS') || p1.includes('BRGY'), 5);
+  const sAddr1 = findCol(
+    (h, p1) =>
+      h.startsWith('ADDRESS') ||
+      h.includes('BRGY') ||
+      h.includes('BARANGAY') ||
+      h.includes('MUNICIPALITY') ||
+      p1.startsWith('ADDRESS') ||
+      p1.includes('BRGY'),
+    5
+  );
   const sAddr2 = findAddress2Col(sAddr1, 6);
 
   const colMap = isPurchasesLayout
@@ -212,7 +286,7 @@ export function importFilingCsv(
         referenceNo: findCol((h, p1) => h.includes('REFERENCE') || p1.includes('REFERENCE'), 9),
         particular: findCol((h, p1) => h.includes('PARTICULAR') || p1.includes('PARTICULAR'), 10),
         accountTitle: findCol((h, p1) => h.includes('ACCOUNT TITLE') || p1.includes('ACCOUNT TITLE'), 11),
-        category: findCol((h, p1) => h.includes('GOODS, SERVICES') || p1.includes('GOODS, SERVICES'), 12),
+        category: findCol((h, p1) => h.includes('GOODS, SERVICES') || h.includes('GOODS/SERVICES') || p1.includes('GOODS, SERVICES'), 12),
         withholdingAgent: findCol((h, p1) => h.includes('WITHHOLDING AGENT') || p1.includes('WITHHOLDING AGENT'), 13),
         privateOrGovt: -1,
         nonVatExempt: findCol((h, p1) => h.includes('NON-VAT') || p1.includes('NON-VAT'), 14),
@@ -240,7 +314,7 @@ export function importFilingCsv(
         referenceNo: -1,
         particular: -1,
         accountTitle: -1,
-        category: findCol((h, p1) => h.includes('GOODS, SERVICES') || p1.includes('GOODS, SERVICES'), 7),
+        category: findCol((h, p1) => h.includes('GOODS, SERVICES') || h.includes('GOODS/SERVICES') || p1.includes('GOODS, SERVICES'), 7),
         withholdingAgent: -1,
         privateOrGovt: findCol((h, p1) => h.includes('PRIVATE') || p1.includes('PRIVATE'), 8),
         nonVatExempt: findCol((h, p1) => h.includes('NON-VAT') || p1.includes('NON-VAT'), 9),
@@ -277,7 +351,7 @@ export function importFilingCsv(
 
     const getCell = (idx: number) => (idx >= 0 ? stripControlChars(cells[idx] || '') : '');
 
-    const rawDate = getCell(colMap.date);
+    const rawDate = normalizeImportedDateCell(getCell(colMap.date));
     const rawMonth = getCell(colMap.month);
     const rawBranch = getCell(colMap.branch);
     const rawPayor = getCell(colMap.payor);
@@ -289,6 +363,26 @@ export function importFilingCsv(
     const rawClass = normalizeHeader(getCell(colMap.classification));
     const rawAgent = normalizeHeader(getCell(colMap.withholdingAgent));
 
+    const rawDateUpper = normalizeHeader(rawDate);
+    const rawPayorUpper = normalizeHeader(rawPayor);
+    const firstNonEmpty = normalizeHeader(cells.find((c) => Boolean(c && c.trim())) ?? '');
+    if (
+      rawDateUpper === 'TOTAL' ||
+      rawDateUpper === 'GRAND TOTAL' ||
+      rawPayorUpper === 'TOTAL' ||
+      rawPayorUpper === 'GRAND TOTAL' ||
+      rawPayorUpper === 'SUBTOTAL' ||
+      rawPayorUpper === 'SUB-TOTAL' ||
+      (!rawDate &&
+        !rawPayor &&
+        (firstNonEmpty === 'TOTAL' ||
+          firstNonEmpty === 'GRAND TOTAL' ||
+          firstNonEmpty === 'SUBTOTAL' ||
+          firstNonEmpty === 'SUB-TOTAL'))
+    ) {
+      continue;
+    }
+
     const nonVatExempt = parseAmount(getCell(colMap.nonVatExempt));
     const grossOfVat = parseAmount(getCell(colMap.grossOfVat));
     const netOfVat = parseAmount(getCell(colMap.netOfVat));
@@ -299,7 +393,7 @@ export function importFilingCsv(
     const wtRental5 = parseAmount(getCell(colMap.wtRental5));
     const wtVat5 = parseAmount(getCell(colMap.wtVat5));
     const actual = parseAmount(getCell(colMap.actual));
-    const remarks = stripControlChars(getCell(colMap.remarks));
+    const remarks = stripControlChars(getCell(colMap.remarks)).slice(0, 500);
 
     const hasTransactionData =
       rawDate !== '' ||
@@ -307,19 +401,27 @@ export function importFilingCsv(
       rawCategory !== '' ||
       nonVatExempt !== null ||
       grossOfVat !== null ||
+      netOfVat !== null ||
+      vat !== null ||
       total !== null ||
       actual !== null;
 
     if (!hasTransactionData) continue;
 
     const hasOwnHeader = Boolean(rawDate || rawPayor || rawBranch || rawTin);
-    const date = rawDate || (hasOwnHeader ? '' : lastHeader.date);
-    const month = (rawMonth || deriveMonthFromDate(date) || (hasOwnHeader ? '' : lastHeader.month)).toUpperCase();
-    const branchTradeName = rawBranch || (hasOwnHeader ? '' : lastHeader.branchTradeName);
-    const payor = rawPayor || (hasOwnHeader ? '' : lastHeader.payor);
-    const tin = formatTin(rawTin || (hasOwnHeader ? '' : lastHeader.tin));
-    const address = rawAddress || (hasOwnHeader ? '' : lastHeader.address);
-    const address2 = rawAddress2 || (hasOwnHeader ? '' : lastHeader.address2);
+    const date = (rawDate || (hasOwnHeader ? '' : lastHeader.date)).slice(0, 32);
+    const month = (rawMonth || deriveMonthFromDate(date) || (hasOwnHeader ? '' : lastHeader.month))
+      .toUpperCase()
+      .slice(0, 24);
+    const branchTradeName = (rawBranch || (hasOwnHeader ? '' : lastHeader.branchTradeName))
+      .toUpperCase()
+      .slice(0, 200);
+    const payor = (rawPayor || (hasOwnHeader ? '' : lastHeader.payor)).toUpperCase().slice(0, 250);
+    const tin = formatTin(rawTin || (hasOwnHeader ? '' : lastHeader.tin)).slice(0, 32);
+    const address = (rawAddress || (hasOwnHeader ? '' : lastHeader.address)).toUpperCase().slice(0, 300);
+    const address2 = (rawAddress2 || (hasOwnHeader ? '' : lastHeader.address2))
+      .toUpperCase()
+      .slice(0, 300);
 
     if (rawDate || rawPayor) {
       lastHeader = { date, month, branchTradeName, payor, tin, address, address2 };
@@ -355,6 +457,9 @@ export function importFilingCsv(
         : 'NO'
       : undefined;
 
+    const hasManualBackwardValues =
+      grossOfVat === null && (netOfVat !== null || vat !== null || total !== null);
+
     const row: LedgerRow = {
       id: `imp-${Date.now()}-${r}-${Math.random().toString(36).slice(2, 7)}`,
       date,
@@ -367,10 +472,14 @@ export function importFilingCsv(
       category,
       privateOrGovt,
       payeeClassification,
-      supportingDocs: isPurchasesLayout ? getCell(colMap.supportingDocs).trim().toUpperCase() : undefined,
-      referenceNo: isPurchasesLayout ? getCell(colMap.referenceNo).trim() : undefined,
-      particular: isPurchasesLayout ? getCell(colMap.particular).trim().toUpperCase() : undefined,
-      accountTitle: isPurchasesLayout ? getCell(colMap.accountTitle).trim().toUpperCase() : undefined,
+      supportingDocs: isPurchasesLayout
+        ? getCell(colMap.supportingDocs).trim().toUpperCase().slice(0, 120)
+        : undefined,
+      referenceNo: isPurchasesLayout ? getCell(colMap.referenceNo).trim().slice(0, 120) : undefined,
+      particular: isPurchasesLayout ? getCell(colMap.particular).trim().toUpperCase().slice(0, 300) : undefined,
+      accountTitle: isPurchasesLayout
+        ? getCell(colMap.accountTitle).trim().toUpperCase().slice(0, 150)
+        : undefined,
       withholdingAgent,
       nonVatExempt,
       grossOfVat,
@@ -384,7 +493,7 @@ export function importFilingCsv(
       actual,
       remarks,
       applyGovtVat5,
-      manualOverride: false,
+      manualOverride: hasManualBackwardValues,
       createdAt: now,
       updatedAt: now,
     };
@@ -419,6 +528,14 @@ export function importFilingCsv(
     rows: importedRows,
     extractedTins: Array.from(tinMap.values()),
   };
+}
+
+export function importFilingCsv(
+  csvText: string,
+  fallbackMode: LedgerMode
+): ImportedLedgerResult {
+  const matrix = parseCsvMatrix(csvText);
+  return importFilingMatrix(matrix, fallbackMode);
 }
 
 /**

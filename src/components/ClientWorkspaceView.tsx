@@ -12,6 +12,7 @@ import {
   LogOut,
   ShieldAlert,
   Trash2,
+  Upload,
   UserCircle2,
   X,
 } from 'lucide-react';
@@ -82,6 +83,7 @@ import {
   copyFilingTableForGoogleSheets,
   downloadXlsxBlob,
 } from '@/utils/xlsxExport';
+import { importFilingXlsxWorkbook } from '@/utils/xlsxImport';
 
 type WorkspaceSection = 'LEDGER' | 'ANALYTICS';
 
@@ -122,6 +124,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const [needsReviewOnly, setNeedsReviewOnly] = useState<boolean>(false);
   const [exportModalFormat, setExportModalFormat] = useState<ExportFormat | null>(null);
   const [confirmAction, setConfirmAction] = useState<'CLEAR_LEDGER' | null>(null);
+  const [importingFile, setImportingFile] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -890,59 +893,154 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     }
   };
 
-  const handleCsvImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLedgerFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      showToast('CSV file exceeds the 10 MB size limit.', 'error');
+    const lowerName = file.name.toLowerCase();
+    const isCsv = lowerName.endsWith('.csv');
+    const maxBytes = isCsv ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      showToast(
+        isCsv ? 'CSV file exceeds the 10 MB size limit.' : 'Excel file exceeds the 25 MB size limit.',
+        'error'
+      );
       e.target.value = '';
       return;
     }
+
+    setImportingFile(true);
     try {
-      const text = await file.text();
-      const result = importFilingCsv(text, taxMode);
-      if (result.rows.length === 0) {
-        showToast('No transaction rows detected in CSV file.', 'error');
+      let salesToImport: LedgerRow[] = [];
+      let purchasesToImport: LedgerRow[] = [];
+      let extractedTins: TinRecord[] = [];
+
+      if (isCsv) {
+        const text = await file.text();
+        const result = importFilingCsv(text, taxMode);
+        extractedTins = result.extractedTins;
+        if (result.detectedMode === 'SALES') {
+          salesToImport = result.rows;
+        } else {
+          purchasesToImport = result.rows;
+        }
+      } else {
+        const result = await importFilingXlsxWorkbook(file, taxMode);
+        salesToImport = result.salesRows;
+        purchasesToImport = result.purchasesRows;
+        extractedTins = result.extractedTins;
+      }
+
+      if (salesToImport.length === 0 && purchasesToImport.length === 0) {
+        showToast('No Sales or Purchases transaction rows detected in file.', 'error');
         e.target.value = '';
         return;
       }
 
-      const targetKind: LedgerEntryKind =
-        result.detectedMode === 'SALES' ? 'SALES' : 'EXPENSE';
-
       if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
-      const persisted = await upsertSingleLedgerRows({
-        clientId: client.id,
-        entryKind: targetKind,
-        rows: result.rows.map((r) => ({ ...r, entryKind: targetKind })),
-        userId: user?.id,
-        assignedEmail: client.assignedEmail,
-      });
 
-      const nextRows = applyModeRowsUpdate(targetKind, (prev) => [...persisted, ...prev]);
+      let persistedSales: LedgerRow[] = [];
+      let persistedExpenses: LedgerRow[] = [];
 
-      const latest = getLatestPeriodFromRows(persisted);
-      setMonthCover(latest.month);
-      setYearCover(latest.year);
-      setLedgerTab(targetKind);
+      if (salesToImport.length > 0) {
+        persistedSales = await upsertSingleLedgerRows({
+          clientId: client.id,
+          entryKind: 'SALES',
+          rows: salesToImport.map((r) => ({ ...r, entryKind: 'SALES' })),
+          userId: user?.id,
+          assignedEmail: client.assignedEmail,
+        });
+        const nextSalesRows = applyModeRowsUpdate('SALES', (prev) => [...persistedSales, ...prev]);
+        const salesPeriod = getLatestPeriodFromRows(persistedSales);
+        await syncPeriodsToAdminVault(
+          'SALES',
+          nextSalesRows,
+          persistedSales,
+          salesPeriod.month,
+          salesPeriod.year
+        );
+      }
+
+      if (purchasesToImport.length > 0) {
+        persistedExpenses = await upsertSingleLedgerRows({
+          clientId: client.id,
+          entryKind: 'EXPENSE',
+          rows: purchasesToImport.map((r) => ({ ...r, entryKind: 'EXPENSE' })),
+          userId: user?.id,
+          assignedEmail: client.assignedEmail,
+        });
+        const nextExpenseRows = applyModeRowsUpdate('EXPENSE', (prev) => [
+          ...persistedExpenses,
+          ...prev,
+        ]);
+        const importedTitles = Array.from(
+          new Set(
+            persistedExpenses
+              .map((r) => (r.accountTitle ?? '').trim().toUpperCase())
+              .filter(Boolean)
+          )
+        );
+        if (importedTitles.length > 0) {
+          setAccountTitles((prev) => Array.from(new Set([...prev, ...importedTitles])));
+        }
+        const expensePeriod = getLatestPeriodFromRows(persistedExpenses);
+        await syncPeriodsToAdminVault(
+          'EXPENSE',
+          nextExpenseRows,
+          persistedExpenses,
+          expensePeriod.month,
+          expensePeriod.year
+        );
+      }
+
+      if (extractedTins.length > 0) {
+        setTinDirectory((prev) => {
+          const map = new Map(prev.map((t) => [t.digits, t]));
+          extractedTins.forEach((t) => {
+            if (t.digits) map.set(t.digits, { ...map.get(t.digits), ...t });
+          });
+          return Array.from(map.values());
+        });
+      }
+
+      const allImported = [...persistedSales, ...persistedExpenses];
+      const latest = getLatestPeriodFromRows(allImported);
+      if (latest.year && /^\d{4}$/.test(latest.year) && Number(latest.year) >= 2026) {
+        handleAddYear(latest.year);
+        setYearCover(latest.year);
+      }
+      if (latest.month) {
+        setMonthCover(latest.month);
+      }
+      if (persistedSales.length > 0 && persistedExpenses.length === 0) {
+        setLedgerTab('SALES');
+      } else if (persistedExpenses.length > 0 && persistedSales.length === 0) {
+        setLedgerTab('EXPENSE');
+      }
       setSection('LEDGER');
-      await syncPeriodsToAdminVault(targetKind, nextRows, persisted, latest.month, latest.year);
+
       if (isSupabaseMode || isCloudSyncMode) {
         setSyncStatus('synced');
         setSyncError(undefined);
       }
-      showToast(
-        `Imported ${persisted.length} ${
-          targetKind === 'EXPENSE' ? 'EXPENSES' : 'SALES'
-        } rows & saved to Admin Storage.`
-      );
+
+      if (persistedSales.length > 0 && persistedExpenses.length > 0) {
+        showToast(
+          `Imported ${persistedSales.length} SALES & ${persistedExpenses.length} EXPENSES rows & synced to Admin Storage.`
+        );
+      } else if (persistedSales.length > 0) {
+        showToast(`Imported ${persistedSales.length} SALES rows & saved to Admin Storage.`);
+      } else {
+        showToast(`Imported ${persistedExpenses.length} EXPENSES rows & saved to Admin Storage.`);
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to parse CSV file.';
+      const msg = err instanceof Error ? err.message : 'Unable to parse spreadsheet file.';
       if (isSupabaseMode || isCloudSyncMode) {
         setSyncStatus('error');
         setSyncError(msg);
       }
       showToast(msg, 'error');
+    } finally {
+      setImportingFile(false);
     }
     e.target.value = '';
   };
@@ -1361,14 +1459,24 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                       ))}
                     </div>
 
-                    <div className="flex items-center justify-end gap-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-2">
                       <input
                         ref={csvInputRef}
                         type="file"
-                        accept=".csv"
-                        onChange={handleCsvImport}
+                        accept=".xlsx,.xlsm,.csv"
+                        onChange={handleLedgerFileImport}
                         className="hidden"
                       />
+                      <button
+                        type="button"
+                        onClick={() => csvInputRef.current?.click()}
+                        disabled={importingFile}
+                        title="Import Sales and/or Purchases workbook (.xlsx or .csv)"
+                        className="inline-flex h-10 sm:h-9 w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-white/90 px-3.5 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#E7F0FC] disabled:opacity-50 whitespace-nowrap cursor-pointer transition-colors"
+                      >
+                        <Upload className="h-3.5 w-3.5 shrink-0" />
+                        <span>{importingFile ? 'Importing...' : 'Import Sales / Purchases'}</span>
+                      </button>
                       {currentRows.length > 0 && (
                         <button
                           type="button"

@@ -11,6 +11,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -64,6 +65,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
   onDeleteRow,
   onFixMathRow,
   onComputeActualRow,
+  onImportCsvClick,
   needsReviewOnly,
   onToggleNeedsReviewOnly,
 }) => {
@@ -320,6 +322,14 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
               ? `No ${displayModeName.toLowerCase()} transactions for ${monthCover}${yearCover !== 'ALL' ? ` ${yearCover}` : ''}`
               : `No ${displayModeName.toLowerCase()} transactions recorded yet`}
           </h3>
+          <button
+            type="button"
+            onClick={onImportCsvClick}
+            className="mt-4 inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#F4F8FD] px-3.5 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#E7F0FC] transition-colors cursor-pointer"
+          >
+            <Upload className="h-3.5 w-3.5 shrink-0" />
+            <span>Import Sales / Purchases (.xlsx / .csv)</span>
+          </button>
         </div>
       ) : filteredRows.length === 0 ? (
         <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
