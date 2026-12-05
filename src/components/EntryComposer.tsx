@@ -3,6 +3,7 @@ import {
   Calculator,
   Calendar,
   ChevronDown,
+  Flag,
   ListPlus,
   Plus,
   Sparkles,
@@ -16,11 +17,13 @@ import type {
   PayeeClassification,
   SplitLineDraft,
   TaxStatus,
+  TinRecord,
   TransactionCategory,
   YesNo,
 } from '../types/tax';
 import {
   FILING_MONTHS,
+  MONTH_SHORT_LABELS,
   calculateRowTaxes,
   deriveMonthFromDate,
   evaluateFormulaExpression,
@@ -36,9 +39,76 @@ import {
   parseAmount,
   round2,
   toIsoDateInput,
+  type FilingMonth,
 } from '../utils/taxEngine';
 
-import { DEFAULT_ACCOUNT_TITLES } from '../utils/clientStorage';
+import { DEFAULT_ACCOUNT_TITLES, safeLoadJson, safeSaveJson } from '../utils/clientStorage';
+
+const SUPPORTING_DOCS_CHOICES_KEY = 'ph_taxledger_supporting_doc_choices_v1';
+
+const SUPPORTING_DOC_CHOICES = [
+  'SALES INVOICE',
+  'OFFICIAL RECEIPT',
+  'COLLECTION RECEIPT',
+  'BILLING STATEMENT',
+  'STATEMENT OF ACCOUNT',
+  'ACKNOWLEDGEMENT RECEIPT',
+  'DELIVERY RECEIPT',
+  'CASH INVOICE',
+  'COMMERCIAL INVOICE',
+  'PETTY CASH VOUCHER',
+  'DEBIT MEMO',
+  'N/A',
+] as const;
+
+function getActiveMonthYearForPicker(
+  month: string,
+  coveredMonth: string,
+  coveredYear: string
+): {
+  monthName: string;
+  monthNumber: number;
+  yearNumber: number;
+  daysInMonth: number;
+} {
+  const effectiveMonth = (coveredMonth !== 'ALL' ? coveredMonth : month || 'JANUARY')
+    .trim()
+    .toUpperCase();
+  const idx = FILING_MONTHS.indexOf(effectiveMonth as (typeof FILING_MONTHS)[number]);
+  const monthIdx = idx >= 0 ? idx : 0;
+  const parsedYear =
+    coveredYear && coveredYear !== 'ALL' && /^\d{4}$/.test(coveredYear)
+      ? parseInt(coveredYear, 10)
+      : new Date().getFullYear();
+  const yearNumber = Math.max(2026, parsedYear);
+  const daysInMonth = new Date(yearNumber, monthIdx + 1, 0).getDate();
+  return {
+    monthName: FILING_MONTHS[monthIdx],
+    monthNumber: monthIdx + 1,
+    yearNumber,
+    daysInMonth,
+  };
+}
+
+function extractDayFromDate(dateStr: string): number | null {
+  const trimmed = (dateStr || '').trim();
+  if (!trimmed) return null;
+  if (/^\d{1,2}$/.test(trimmed)) {
+    const day = parseInt(trimmed, 10);
+    return day >= 1 && day <= 31 ? day : null;
+  }
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+  if (isoMatch) {
+    const day = parseInt(isoMatch[3], 10);
+    return day >= 1 && day <= 31 ? day : null;
+  }
+  const slashMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/.exec(trimmed);
+  if (slashMatch) {
+    const day = parseInt(slashMatch[2], 10);
+    return day >= 1 && day <= 31 ? day : null;
+  }
+  return null;
+}
 
 interface EntryComposerProps {
   clientKey: string;
@@ -50,6 +120,7 @@ interface EntryComposerProps {
   onChangeCoveredYear?: (year: string) => void;
   accountTitles: string[];
   knownRows?: LedgerRow[];
+  tinDirectory?: TinRecord[];
   onUpdateAccountTitles: (titles: string[]) => void;
   autoCalcEnabled: boolean;
   onToggleAutoCalc: (val: boolean) => void;
@@ -227,6 +298,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   onChangeCoveredYear,
   accountTitles,
   knownRows = [],
+  tinDirectory = [],
   onUpdateAccountTitles,
   autoCalcEnabled,
   onToggleAutoCalc,
@@ -235,7 +307,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   onSaveRows,
 }) => {
   const [entryType, setEntryType] = useState<'SINGLE' | 'SPLIT'>('SINGLE');
-  const [date, setDate] = useState<string>(() => getDefaultDateForCover(coveredMonth, coveredYear, mode));
+  const [date, setDate] = useState<string>(() =>
+    mode === 'PURCHASES' ? '' : getDefaultDateForCover(coveredMonth, coveredYear, mode)
+  );
   const [month, setMonth] = useState<string>(() =>
     coveredMonth !== 'ALL'
       ? coveredMonth
@@ -249,8 +323,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   const [privateOrGovt, setPrivateOrGovt] = useState<EntityType>('PRIVATE');
 
   // Purchases-specific header fields
-  const [payeeClassification, setPayeeClassification] = useState<PayeeClassification>('CORP');
-  const [supportingDocs, setSupportingDocs] = useState<string>('SALES INVOICE');
+  const [payeeClassification, setPayeeClassification] = useState<PayeeClassification | ''>('');
+  const [supportingDocs, setSupportingDocs] = useState<string>('');
   const [referenceNo, setReferenceNo] = useState<string>('');
   const [withholdingAgent, setWithholdingAgent] = useState<YesNo>('YES');
 
@@ -259,28 +333,61 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   const [tinAutofilled, setTinAutofilled] = useState<boolean>(false);
 
   const [openAccountDropdownKey, setOpenAccountDropdownKey] = useState<string | null>(null);
+  const [openSupportingDocsDropdown, setOpenSupportingDocsDropdown] = useState(false);
+  const [supportingDocChoices, setSupportingDocChoices] = useState<string[]>(() => {
+    const saved = safeLoadJson<string[]>(SUPPORTING_DOCS_CHOICES_KEY, []);
+    const base: string[] = [...SUPPORTING_DOC_CHOICES];
+    if (Array.isArray(saved)) {
+      saved.forEach((item) => {
+        const clean = String(item || '').trim().toUpperCase();
+        if (clean && !base.includes(clean)) base.push(clean);
+      });
+    }
+    return base;
+  });
+  const [addingSupportingDoc, setAddingSupportingDoc] = useState(false);
+  const [newSupportingDocInput, setNewSupportingDocInput] = useState('');
   const [showAccountListModal, setShowAccountListModal] = useState(false);
   const [accountListTargetKey, setAccountListTargetKey] = useState<string | null>(null);
   const [newAccountInput, setNewAccountInput] = useState('');
   const [bulkAccountInput, setBulkAccountInput] = useState('');
 
+  const dateInputRef = useRef<HTMLInputElement>(null);
   const tinInputRef = useRef<HTMLInputElement>(null);
+  const referenceNoInputRef = useRef<HTMLInputElement>(null);
   const amountInputRef = useRef<HTMLInputElement>(null);
   const accountDropdownRef = useRef<HTMLDivElement>(null);
+  const supportingDocsDropdownRef = useRef<HTMLDivElement>(null);
   const [autofillSessionSalt, setAutofillSessionSalt] = useState<string>(() =>
     Math.random().toString(36).slice(2, 8)
   );
+  const [unlockedFields, setUnlockedFields] = useState<Record<string, boolean>>({});
 
-  const noSuggestProps = (fieldKey: string) => ({
+  const noSuggestProps = (
+    fieldKey: string,
+    extraOnFocus?: (e: React.FocusEvent<HTMLInputElement>) => void
+  ) => ({
     name: `tl-${fieldKey}-${autofillSessionSalt}`,
-    autoComplete: 'new-password' as const,
+    autoComplete: 'off' as const,
     autoCorrect: 'off' as const,
     autoCapitalize: 'off' as const,
+    spellCheck: false,
     'aria-autocomplete': 'none' as const,
     'data-lpignore': 'true',
     'data-1p-ignore': 'true',
     'data-bwignore': 'true',
     'data-form-type': 'other',
+    readOnly: !unlockedFields[fieldKey],
+    onTouchStart: (e: React.TouchEvent<HTMLInputElement>) => {
+      e.currentTarget.readOnly = false;
+      setUnlockedFields((prev) => (prev[fieldKey] ? prev : { ...prev, [fieldKey]: true }));
+    },
+    onFocus: (e: React.FocusEvent<HTMLInputElement>) => {
+      setTimeout(() => {
+        setUnlockedFields((prev) => (prev[fieldKey] ? prev : { ...prev, [fieldKey]: true }));
+      }, 0);
+      extraOnFocus?.(e);
+    },
   });
 
   const entityLabel = mode === 'SALES' ? 'PAYOR' : 'PAYEE/SUPPLIER';
@@ -288,7 +395,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
   // Reset form drafts whenever active client directory switches
   useEffect(() => {
-    const nextDate = getDefaultDateForCover(coveredMonth, coveredYear, mode);
+    const nextDate = mode === 'PURCHASES' ? '' : getDefaultDateForCover(coveredMonth, coveredYear, mode);
     setDate(nextDate);
     setMonth(
       coveredMonth !== 'ALL'
@@ -301,9 +408,13 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     setAddress('');
     setAddress2('');
     setPrivateOrGovt('PRIVATE');
+    setPayeeClassification('');
+    setSupportingDocs('');
     setReferenceNo('');
     setOpenAccountDropdownKey(null);
+    setOpenSupportingDocsDropdown(false);
     setShowAccountListModal(false);
+    setUnlockedFields({});
     setLines([createDraftLine('GOODS', 'PRIVATE', 'VATABLE')]);
     setFormError('');
     setTinAutofilled(false);
@@ -314,6 +425,16 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   useEffect(() => {
     if (editingRow) return;
     setDate((prevDate) => {
+      if (mode === 'PURCHASES') {
+        if (!prevDate.trim()) return '';
+        const prevMonth = deriveMonthFromDate(prevDate);
+        const prevYear = extractYearFromDate(prevDate);
+        const targetMonth = coveredMonth !== 'ALL' ? coveredMonth : prevMonth;
+        const monthMatches = !targetMonth || prevMonth === targetMonth;
+        const yearMatches = coveredYear === 'ALL' || !prevYear || prevYear === coveredYear;
+        if (monthMatches && yearMatches) return prevDate;
+        return '';
+      }
       const prevMonth = deriveMonthFromDate(prevDate);
       const prevYear = extractYearFromDate(prevDate);
       const targetMonth = coveredMonth !== 'ALL' ? coveredMonth : prevMonth || 'JANUARY';
@@ -340,7 +461,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       setAddress(editingRow.address);
       setAddress2(editingRow.address2 ?? '');
       setPrivateOrGovt(editingRow.privateOrGovt);
-      setPayeeClassification(editingRow.payeeClassification ?? 'N/A');
+      setPayeeClassification(editingRow.payeeClassification ?? '');
       setSupportingDocs(editingRow.supportingDocs ?? '');
       setReferenceNo(editingRow.referenceNo ?? '');
       setWithholdingAgent(editingRow.withholdingAgent ?? 'YES');
@@ -356,6 +477,11 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       if (mode === 'SALES') {
         const target = coveredMonth !== 'ALL' ? coveredMonth : month;
         setDate(getDefaultDateForCover(target, coveredYear, 'SALES'));
+      } else {
+        setDate('');
+        setPayeeClassification('');
+        setSupportingDocs('');
+        setOpenSupportingDocsDropdown(false);
       }
       setLines((prev) =>
         prev.map((ln) => {
@@ -373,10 +499,50 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       if (accountDropdownRef.current && !accountDropdownRef.current.contains(e.target as Node)) {
         setOpenAccountDropdownKey(null);
       }
+      if (
+        supportingDocsDropdownRef.current &&
+        !supportingDocsDropdownRef.current.contains(e.target as Node)
+      ) {
+        setOpenSupportingDocsDropdown(false);
+        setAddingSupportingDoc(false);
+      }
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
+
+  useEffect(() => {
+    if (!knownRows.length) return;
+    setSupportingDocChoices((prev) => {
+      let changed = false;
+      const next = [...prev];
+      knownRows.forEach((r) => {
+        const clean = (r.supportingDocs ?? '').trim().toUpperCase();
+        if (clean && !next.includes(clean)) {
+          next.push(clean);
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [knownRows]);
+
+  const addSupportingDocChoice = (rawDoc: string, selectAfterAdd = true) => {
+    const clean = rawDoc.trim().toUpperCase();
+    if (!clean) return;
+    setSupportingDocChoices((prev) => {
+      if (prev.includes(clean)) return prev;
+      const next = [...prev, clean];
+      safeSaveJson(SUPPORTING_DOCS_CHOICES_KEY, next);
+      return next;
+    });
+    if (selectAfterAdd) {
+      setSupportingDocs(clean);
+      setOpenSupportingDocsDropdown(false);
+    }
+    setNewSupportingDocInput('');
+    setAddingSupportingDoc(false);
+  };
 
   const addAccountTitleToList = (title: string) => {
     const clean = title.trim().toUpperCase();
@@ -435,8 +601,44 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     };
   };
 
-  const findMatchingTinRow = (digits: string): LedgerRow | undefined => {
-    if (!isValidTinDigits(digits) || knownRows.length === 0) return undefined;
+  const findMatchingTinRecord = (digits: string): {
+    payor: string;
+    branchTradeName: string;
+    address: string;
+    address2?: string;
+    privateOrGovt?: EntityType;
+    withholdingAgent?: YesNo;
+  } | undefined => {
+    if (!isValidTinDigits(digits)) return undefined;
+
+    // 1. Check synced TIN directory first (most recently updated match)
+    if (tinDirectory.length > 0) {
+      const sortedTins = [...tinDirectory]
+        .filter((t) => Boolean(t.payor?.trim()))
+        .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+      const exactTin = sortedTins.find((t) => (t.digits || normalizeTinDigits(t.tin)) === digits);
+      const branchMatchTin =
+        exactTin ??
+        (digits.length === 9
+          ? sortedTins.find((t) => {
+              const td = t.digits || normalizeTinDigits(t.tin);
+              return td.length === 12 && td.endsWith('000') && td.slice(0, 9) === digits;
+            })
+          : undefined);
+      if (branchMatchTin) {
+        return {
+          payor: branchMatchTin.payor || '',
+          branchTradeName: branchMatchTin.branchTradeName || '',
+          address: branchMatchTin.address || '',
+          address2: branchMatchTin.address2 || '',
+          privateOrGovt: branchMatchTin.defaultPrivateOrGovt,
+          withholdingAgent: branchMatchTin.defaultWithholdingAgent,
+        };
+      }
+    }
+
+    // 2. Fallback to known ledger rows
+    if (knownRows.length === 0) return undefined;
     const candidates = knownRows.filter((r) => Boolean(r.payor?.trim()));
     const sorted = [...candidates].sort((a, b) =>
       (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
@@ -460,7 +662,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       setTinAutofilled(false);
       return;
     }
-    const matched = findMatchingTinRow(digits);
+    const matched = findMatchingTinRecord(digits);
     if (!matched) {
       setTinAutofilled(false);
       return;
@@ -473,9 +675,6 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       handleEntityTypeChange(matched.privateOrGovt);
     }
     if (mode === 'PURCHASES') {
-      if (matched.payeeClassification) {
-        setPayeeClassification(matched.payeeClassification);
-      }
       if (matched.withholdingAgent) {
         handleWithholdingAgentChange(matched.withholdingAgent);
       }
@@ -1081,7 +1280,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   };
 
   const resetFormAfterSave = () => {
-    const nextDate = getDefaultDateForCover(coveredMonth, coveredYear, mode);
+    const nextDate = mode === 'PURCHASES' ? '' : getDefaultDateForCover(coveredMonth, coveredYear, mode);
     setDate(nextDate);
     setMonth(
       coveredMonth !== 'ALL'
@@ -1094,24 +1293,80 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     setAddress('');
     setAddress2('');
     setPrivateOrGovt('PRIVATE');
+    setPayeeClassification('');
+    setSupportingDocs('');
+    setOpenSupportingDocsDropdown(false);
     setReferenceNo('');
     setLines([createDraftLine('GOODS', 'PRIVATE', 'VATABLE')]);
     setFormError('');
     setTinAutofilled(false);
+    setUnlockedFields({});
     setAutofillSessionSalt(Math.random().toString(36).slice(2, 8));
-    tinInputRef.current?.focus();
+    if (mode === 'PURCHASES') {
+      dateInputRef.current?.focus();
+    } else {
+      tinInputRef.current?.focus();
+    }
   };
+
+  const activePicker = getActiveMonthYearForPicker(month, coveredMonth, coveredYear);
+  const selectedDayInPicker = extractDayFromDate(date);
+  const isMonthLockedFromCover = coveredMonth !== 'ALL' && !editingRow;
+  const isDayOnlyExpenseMode = mode === 'PURCHASES' && isMonthLockedFromCover;
+  const dateInputDisplayValue = isDayOnlyExpenseMode
+    ? /^\d{1,2}$/.test(date.trim())
+      ? date.trim()
+      : selectedDayInPicker !== null
+      ? String(selectedDayInPicker)
+      : ''
+    : date;
 
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     setFormError('');
 
-    if (!date.trim()) {
-      setFormError('Please enter a transaction date.');
+    let effectiveDate = date.trim();
+    if (mode === 'PURCHASES' && /^\d{1,2}$/.test(effectiveDate)) {
+      const dayNum = parseInt(effectiveDate, 10);
+      if (dayNum < 1 || dayNum > activePicker.daysInMonth) {
+        setFormError(
+          `Day must be between 1 and ${activePicker.daysInMonth} for ${activePicker.monthName} ${activePicker.yearNumber}.`
+        );
+        dateInputRef.current?.focus();
+        return;
+      }
+      effectiveDate = `${activePicker.monthNumber}/${dayNum}/${activePicker.yearNumber}`;
+      setDate(effectiveDate);
+    }
+
+    if (!effectiveDate) {
+      setFormError(
+        mode === 'PURCHASES'
+          ? `Please choose a day for ${activePicker.monthName} ${activePicker.yearNumber}.`
+          : 'Please choose or enter a transaction date.'
+      );
+      dateInputRef.current?.focus();
       return;
     }
     if (!payor.trim()) {
       setFormError(`Please enter the ${entityLabel} name.`);
+      return;
+    }
+    if (mode === 'PURCHASES' && !payeeClassification) {
+      setFormError('Please choose a Payee Classification.');
+      return;
+    }
+    if (mode === 'PURCHASES' && !supportingDocs.trim()) {
+      setFormError('Please choose or enter Supporting Docs.');
+      return;
+    }
+    if (mode === 'PURCHASES' && duplicateReferenceRow) {
+      setFormError(
+        `Red Flag: Reference No. "${referenceNo.trim()}" is already entered${
+          duplicateReferenceRow.payor ? ` for ${duplicateReferenceRow.payor}` : ''
+        }${duplicateReferenceRow.date ? ` (${duplicateReferenceRow.date})` : ''}. Reference numbers cannot be repeated.`
+      );
+      referenceNoInputRef.current?.focus();
       return;
     }
 
@@ -1140,8 +1395,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       return {
         id: editingRow ? editingRow.id : `row-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         splitGroupId: editingRow?.splitGroupId ?? splitGroupId,
-        date: formatDateSlash(date),
-        month: (month || deriveMonthFromDate(date)).trim().toUpperCase(),
+        date: formatDateSlash(effectiveDate),
+        month: (month || deriveMonthFromDate(effectiveDate)).trim().toUpperCase(),
         branchTradeName: branchTradeName.trim().toUpperCase(),
         payor: payor.trim().toUpperCase(),
         tin: formattedTin,
@@ -1149,7 +1404,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
         address2: address2.trim().toUpperCase(),
         category: ln.category,
         privateOrGovt,
-        payeeClassification: mode === 'PURCHASES' ? payeeClassification : undefined,
+        payeeClassification: mode === 'PURCHASES' ? (payeeClassification as PayeeClassification) : undefined,
         supportingDocs: mode === 'PURCHASES' ? supportingDocs.trim().toUpperCase() : undefined,
         referenceNo: mode === 'PURCHASES' ? referenceNo.trim() : undefined,
         particular: mode === 'PURCHASES' ? ln.particular.trim().toUpperCase() : undefined,
@@ -1174,6 +1429,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     });
 
     if (mode === 'PURCHASES') {
+      const docClean = supportingDocs.trim().toUpperCase();
+      if (docClean) addSupportingDocChoice(docClean, false);
       validLines.forEach((ln) => {
         const acct = ln.accountTitle.trim().toUpperCase();
         if (acct) addAccountTitleToList(acct);
@@ -1189,6 +1446,19 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   };
 
   const tinDigits = normalizeTinDigits(tin);
+  const normalizedReferenceNo = referenceNo.trim().toUpperCase();
+  const duplicateReferenceRow =
+    mode === 'PURCHASES' &&
+    normalizedReferenceNo &&
+    normalizedReferenceNo !== '-' &&
+    normalizedReferenceNo !== 'N/A'
+      ? knownRows.find((r) => {
+          if (editingRow && r.id === editingRow.id) return false;
+          if (editingRow?.splitGroupId && r.splitGroupId === editingRow.splitGroupId) return false;
+          const existingRef = (r.referenceNo ?? '').trim().toUpperCase();
+          return existingRef.length > 0 && existingRef === normalizedReferenceNo;
+        })
+      : undefined;
   const categoryOptions: TransactionCategory[] =
     mode === 'PURCHASES'
       ? ['N/A', 'GOODS', 'SERVICES', 'RENTAL']
@@ -1209,7 +1479,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     if (!target) return;
     const tag = target.tagName;
     if (tag === 'BUTTON' || tag === 'A' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (openAccountDropdownKey) return;
+    if (openAccountDropdownKey || openSupportingDocsDropdown || addingSupportingDoc) return;
     e.preventDefault();
     handleSubmit();
   };
@@ -1275,17 +1545,36 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       <div onKeyDown={handleComposerKeyDown} className="p-4 sm:p-5 space-y-4 sm:space-y-5">
         {/* Shared Transaction Header */}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12 items-end">
-          {/* Date */}
+          {/* Date / Day */}
           <div className="lg:col-span-2">
             <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
-              DATE <span className="ml-0.5 text-red-600">*</span>
+              {isDayOnlyExpenseMode
+                ? `DAY (${MONTH_SHORT_LABELS[activePicker.monthName as FilingMonth]} ${activePicker.yearNumber})`
+                : 'DATE'}{' '}
+              <span className="ml-0.5 text-red-600">*</span>
             </label>
             <div className="flex items-stretch gap-1.5">
               <input
+                ref={dateInputRef}
                 type="text"
+                inputMode={isDayOnlyExpenseMode ? 'numeric' : undefined}
+                maxLength={isDayOnlyExpenseMode ? 2 : undefined}
                 {...noSuggestProps('date')}
-                value={date}
+                value={dateInputDisplayValue}
+                placeholder={
+                  isDayOnlyExpenseMode
+                    ? `Day (1-${activePicker.daysInMonth})`
+                    : mode === 'PURCHASES'
+                    ? `Day (${activePicker.monthNumber}/__/${activePicker.yearNumber})`
+                    : undefined
+                }
                 onChange={(e) => {
+                  if (isDayOnlyExpenseMode) {
+                    const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 2);
+                    setDate(digitsOnly);
+                    setFormError('');
+                    return;
+                  }
                   const val = e.target.value;
                   setDate(val);
                   const derived = deriveMonthFromDate(val);
@@ -1298,63 +1587,121 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                     onChangeCoveredYear?.(derivedYear);
                   }
                 }}
-                className="h-10 sm:h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                onBlur={() => {
+                  if (mode !== 'PURCHASES') return;
+                  const trimmed = date.trim();
+                  if (/^\d{1,2}$/.test(trimmed)) {
+                    const dayNum = parseInt(trimmed, 10);
+                    if (dayNum >= 1 && dayNum <= activePicker.daysInMonth) {
+                      setDate(`${activePicker.monthNumber}/${dayNum}/${activePicker.yearNumber}`);
+                      setMonth(activePicker.monthName);
+                    }
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (mode !== 'PURCHASES') return;
+                  if (e.key === 'Enter') {
+                    const trimmed = date.trim();
+                    if (/^\d{1,2}$/.test(trimmed)) {
+                      e.preventDefault();
+                      const dayNum = parseInt(trimmed, 10);
+                      if (dayNum >= 1 && dayNum <= activePicker.daysInMonth) {
+                        setDate(`${activePicker.monthNumber}/${dayNum}/${activePicker.yearNumber}`);
+                        setMonth(activePicker.monthName);
+                        setFormError('');
+                        tinInputRef.current?.focus();
+                      } else {
+                        setFormError(
+                          `Day must be between 1 and ${activePicker.daysInMonth} for ${activePicker.monthName} ${activePicker.yearNumber}.`
+                        );
+                      }
+                    }
+                  }
+                }}
+                className="h-10 sm:h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-sm leading-normal tabular-nums-mono text-slate-900 placeholder:text-xs placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
               />
-              <div className="relative flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15 transition-colors">
-                <Calendar className="h-4 w-4 pointer-events-none" />
-                <input
-                  type="date"
-                  value={toIsoDateInput(date)}
-                  onChange={(e) => {
-                    if (!e.target.value) return;
-                    const slash = formatDateSlash(e.target.value);
-                    setDate(slash);
-                    const derived = deriveMonthFromDate(e.target.value);
-                    if (derived) {
-                      setMonth(derived);
-                      if (!editingRow) onChangeCoveredMonth?.(derived);
-                    }
-                    const derivedYear = extractYearFromDate(e.target.value);
-                    if (!editingRow && derivedYear && /^\d{4}$/.test(derivedYear)) {
-                      onChangeCoveredYear?.(derivedYear);
-                    }
-                  }}
-                  onClick={(e) => {
-                    try {
-                      e.currentTarget.showPicker?.();
-                    } catch {
-                      // fallback to native input click
-                    }
-                  }}
-                  aria-label="Pick date"
-                  title="Pick date"
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-              </div>
+              {!isDayOnlyExpenseMode && (
+                <div className="relative flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15 transition-colors">
+                  <Calendar className="h-4 w-4 pointer-events-none" />
+                  <input
+                    type="date"
+                    value={toIsoDateInput(date)}
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      const slash = formatDateSlash(e.target.value);
+                      setDate(slash);
+                      const derived = deriveMonthFromDate(e.target.value);
+                      if (derived) {
+                        setMonth(derived);
+                        if (!editingRow) onChangeCoveredMonth?.(derived);
+                      }
+                      const derivedYear = extractYearFromDate(e.target.value);
+                      if (!editingRow && derivedYear && /^\d{4}$/.test(derivedYear)) {
+                        onChangeCoveredYear?.(derivedYear);
+                      }
+                    }}
+                    onClick={(e) => {
+                      try {
+                        e.currentTarget.showPicker?.();
+                      } catch {
+                        // fallback to native input click
+                      }
+                    }}
+                    aria-label="Pick date"
+                    title="Pick date"
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </div>
+              )}
             </div>
           </div>
 
           {/* Month */}
           <div className="lg:col-span-2">
-            <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
-              MONTH
+            <label className="flex min-h-[20px] items-center justify-between gap-1 text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
+              <span>MONTH</span>
+              {isMonthLockedFromCover && (
+                <span className="text-[10px] font-medium normal-case text-[#0B4DA2]">
+                  From Cover
+                </span>
+              )}
             </label>
             <select
-              value={month}
+              value={isMonthLockedFromCover ? coveredMonth : month}
+              disabled={isMonthLockedFromCover}
+              title={
+                isMonthLockedFromCover
+                  ? 'Month is set by the Month Cover bar above'
+                  : 'Select filing month'
+              }
               onChange={(e) => {
                 const nextMonth = e.target.value.toUpperCase();
                 setMonth(nextMonth);
                 if (!editingRow) {
-                  setDate(getDefaultDateForCover(nextMonth, coveredYear, mode));
+                  if (mode === 'SALES') {
+                    setDate(getDefaultDateForCover(nextMonth, coveredYear, 'SALES'));
+                  } else {
+                    setDate((prevDate) => {
+                      const prevMonth = deriveMonthFromDate(prevDate);
+                      return prevMonth === nextMonth ? prevDate : '';
+                    });
+                  }
                   onChangeCoveredMonth?.(nextMonth);
                 }
               }}
               aria-label="Filing month"
-              className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+              className={`h-10 sm:h-9 w-full rounded-lg border px-2.5 text-sm font-medium leading-normal uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 ${
+                isMonthLockedFromCover
+                  ? 'border-slate-200 bg-slate-50 text-slate-600 cursor-not-allowed'
+                  : 'border-slate-300 bg-white text-slate-900'
+              }`}
             >
-              {!FILING_MONTHS.includes(month as (typeof FILING_MONTHS)[number]) && month && (
-                <option value={month}>{month}</option>
-              )}
+              {!FILING_MONTHS.includes((isMonthLockedFromCover ? coveredMonth : month) as FilingMonth) &&
+                (isMonthLockedFromCover ? coveredMonth : month) && (
+                  <option value={isMonthLockedFromCover ? coveredMonth : month}>
+                    {isMonthLockedFromCover ? coveredMonth : month}
+                  </option>
+                )}
               {FILING_MONTHS.map((m) => (
                 <option key={m} value={m}>
                   {m}
@@ -1433,13 +1780,16 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
           ) : (
             <div className="lg:col-span-2">
               <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5" title="CLASSIFICATION OF PAYEE/SUPPLIER (N/A, INDIVIDUAL OR CORP)">
-                CLASSIFICATION
+                CLASSIFICATION <span className="ml-0.5 text-red-600">*</span>
               </label>
               <select
                 value={payeeClassification}
-                onChange={(e) => setPayeeClassification(e.target.value as PayeeClassification)}
-                className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold leading-normal text-slate-900 focus:border-blue-600 focus:outline-none"
+                onChange={(e) => setPayeeClassification(e.target.value as PayeeClassification | '')}
+                className={`h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold leading-normal focus:border-blue-600 focus:outline-none ${
+                  payeeClassification ? 'text-slate-900' : 'text-slate-400'
+                }`}
               >
+                <option value="">Select classification...</option>
                 <option value="N/A">N/A</option>
                 <option value="INDIVIDUAL">INDIVIDUAL</option>
                 <option value="CORP">CORP</option>
@@ -1492,29 +1842,182 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
           {/* PURCHASES-only: SUPPORTING DOCS, REFERENCE NO., WITHHOLDING AGENT */}
           {mode === 'PURCHASES' && (
             <>
-              <div className="sm:col-span-1 lg:col-span-4">
+              <div ref={supportingDocsDropdownRef} className="relative sm:col-span-1 lg:col-span-4">
                 <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
-                  SUPPORTING DOCS
+                  SUPPORTING DOCS <span className="ml-0.5 text-red-600">*</span>
                 </label>
                 <input
                   type="text"
-                  {...noSuggestProps('supporting-docs')}
+                  {...noSuggestProps('supporting-docs', () => setOpenSupportingDocsDropdown(true))}
                   value={supportingDocs}
-                  onChange={(e) => setSupportingDocs(e.target.value)}
-                  className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal text-slate-900 uppercase focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                  onClick={() => setOpenSupportingDocsDropdown(true)}
+                  onChange={(e) => {
+                    setSupportingDocs(e.target.value);
+                    setOpenSupportingDocsDropdown(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setOpenSupportingDocsDropdown(false);
+                    }
+                  }}
+                  placeholder="SELECT OR TYPE SUPPORTING DOC"
+                  className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white pl-3 pr-9 text-sm leading-normal text-slate-900 uppercase placeholder:text-xs placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                 />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setOpenSupportingDocsDropdown((prev) => !prev)}
+                  aria-label="Toggle supporting docs choices"
+                  className="absolute right-1 bottom-0 inline-flex h-10 sm:h-9 w-8 items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  <ChevronDown className="h-4 w-4" />
+                </button>
+
+                {openSupportingDocsDropdown && (
+                  <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                    {(() => {
+                      const q = supportingDocs.trim().toUpperCase();
+                      const isExactChoice = supportingDocChoices.some((c) => c === q);
+                      const matches =
+                        !q || isExactChoice
+                          ? supportingDocChoices
+                          : supportingDocChoices.filter((c) => c.includes(q));
+                      return (
+                        <>
+                          {matches.length === 0 ? (
+                            <div className="px-3 py-2 text-[11px] leading-normal text-slate-500">
+                              No matching supporting doc in choices.
+                            </div>
+                          ) : (
+                            matches.map((choice) => (
+                              <button
+                                key={choice}
+                                type="button"
+                                onClick={() => {
+                                  setSupportingDocs(choice);
+                                  setOpenSupportingDocsDropdown(false);
+                                  setAddingSupportingDoc(false);
+                                }}
+                                className={`flex w-full items-center justify-between border-b border-slate-100 px-3 py-2 text-left text-xs leading-normal last:border-b-0 hover:bg-blue-50 cursor-pointer ${
+                                  q === choice
+                                    ? 'bg-blue-50/70 font-semibold text-blue-900'
+                                    : 'text-slate-800'
+                                }`}
+                              >
+                                <span className="truncate leading-normal">{choice}</span>
+                              </button>
+                            ))
+                          )}
+                          {q && !supportingDocChoices.includes(q) && (
+                            <button
+                              type="button"
+                              onClick={() => addSupportingDocChoice(q)}
+                              className="flex w-full items-center gap-1.5 border-t border-slate-200 bg-blue-50/70 px-3 py-2 text-left text-xs font-semibold leading-normal text-blue-700 hover:bg-blue-100 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5 shrink-0" />
+                              <span className="min-w-0 break-words">Add &quot;{q}&quot; to choices</span>
+                            </button>
+                          )}
+                          {addingSupportingDoc ? (
+                            <div className="flex items-center gap-1.5 border-t border-slate-200 bg-slate-50 p-2">
+                              <input
+                                type="text"
+                                autoFocus
+                                {...noSuggestProps('new-supporting-doc')}
+                                value={newSupportingDocInput}
+                                onChange={(e) => setNewSupportingDocInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    addSupportingDocChoice(newSupportingDocInput);
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setAddingSupportingDoc(false);
+                                    setNewSupportingDocInput('');
+                                  }
+                                }}
+                                placeholder="Type new doc name..."
+                                className="h-8 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 uppercase focus:border-blue-600 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={!newSupportingDocInput.trim()}
+                                onClick={() => addSupportingDocChoice(newSupportingDocInput)}
+                                className="inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-blue-700 px-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-40 cursor-pointer"
+                              >
+                                Add
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddingSupportingDoc(false);
+                                  setNewSupportingDocInput('');
+                                }}
+                                className="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAddingSupportingDoc(true);
+                                setNewSupportingDocInput(q && !supportingDocChoices.includes(q) ? q : '');
+                              }}
+                              className="flex w-full items-center gap-1.5 border-t border-slate-200 bg-slate-50/90 px-3 py-2 text-left text-xs font-semibold leading-normal text-blue-700 hover:bg-blue-50 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5 shrink-0" />
+                              <span>Add Choice...</span>
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
 
               <div className="sm:col-span-1 lg:col-span-4">
-                <label className="flex min-h-[20px] items-center text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600 mb-1.5">
-                  REFERENCE NO.
-                </label>
+                <div className="flex min-h-[20px] flex-wrap items-center justify-between gap-1 mb-1.5">
+                  <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-600">
+                    REFERENCE NO.
+                  </label>
+                  {duplicateReferenceRow && (
+                    <span
+                      title={`Already entered on ${duplicateReferenceRow.date || duplicateReferenceRow.month}${duplicateReferenceRow.payor ? ` · ${duplicateReferenceRow.payor}` : ''}`}
+                      className="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-red-700 whitespace-nowrap"
+                    >
+                      <Flag className="h-3 w-3 fill-red-600 text-red-600 shrink-0" />
+                      <span>
+                        Red Flag: Already Entered
+                        {duplicateReferenceRow.date ? ` (${duplicateReferenceRow.date})` : ''}
+                      </span>
+                    </span>
+                  )}
+                </div>
                 <input
+                  ref={referenceNoInputRef}
                   type="text"
                   {...noSuggestProps('reference-no')}
                   value={referenceNo}
-                  onChange={(e) => setReferenceNo(e.target.value)}
-                  className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm leading-normal tabular-nums-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                  aria-invalid={Boolean(duplicateReferenceRow)}
+                  title={
+                    duplicateReferenceRow
+                      ? `Red Flag: Reference No. "${referenceNo.trim()}" already entered${duplicateReferenceRow.payor ? ` for ${duplicateReferenceRow.payor}` : ''}${duplicateReferenceRow.date ? ` on ${duplicateReferenceRow.date}` : ''}`
+                      : undefined
+                  }
+                  onChange={(e) => {
+                    setReferenceNo(e.target.value);
+                    if (formError) setFormError('');
+                  }}
+                  className={`h-10 sm:h-9 w-full rounded-lg border px-3 text-sm leading-normal tabular-nums-mono focus:outline-none focus:ring-2 ${
+                    duplicateReferenceRow
+                      ? 'border-red-500 bg-red-50/70 text-red-900 focus:border-red-600 focus:ring-red-500/20'
+                      : 'border-slate-300 bg-white text-slate-900 focus:border-blue-600 focus:ring-blue-600/15'
+                  }`}
                 />
               </div>
 
@@ -1741,9 +2244,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         <div className="relative">
                           <input
                             type="text"
-                            {...noSuggestProps(`account-title-${ln.key}`)}
+                            {...noSuggestProps(`account-title-${ln.key}`, () =>
+                              setOpenAccountDropdownKey(ln.key)
+                            )}
                             value={ln.accountTitle}
-                            onFocus={() => setOpenAccountDropdownKey(ln.key)}
                             onChange={(e) => {
                               updateLine(ln.key, { accountTitle: e.target.value });
                               setOpenAccountDropdownKey(ln.key);
@@ -1846,7 +2350,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           onChange={(e) => handleRealAmountChange(ln, e.target.value)}
                           onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleRealAmountChange(ln, v))}
                           onBlur={(e) => handleFormulaBlur(e, (v) => handleRealAmountChange(ln, v))}
-                          placeholder="0.00 or =5+5"
+                          placeholder="0.00"
                           className="h-10 sm:h-9 w-full rounded-lg border border-blue-300 bg-blue-50/40 px-2.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                         />
                       </div>
@@ -2093,8 +2597,11 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
         </div>
 
         {formError && (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium leading-normal text-red-700">
-            {formError}
+          <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium leading-normal text-red-700">
+            {formError.startsWith('Red Flag:') && (
+              <Flag className="h-3.5 w-3.5 fill-red-600 text-red-600 shrink-0" />
+            )}
+            <span>{formError}</span>
           </div>
         )}
 

@@ -48,7 +48,7 @@ import { FILING_MONTHS, formatTin, normalizeTinDigits } from '@/utils/taxEngine'
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'staff.npbservices@gmail.com';
 const DEFAULT_QUOTA_BYTES = 5 * 1024 * 1024 * 1024;
 const DEFAULT_MONTH_COVER = FILING_MONTHS[new Date().getMonth()];
-const DEFAULT_YEAR_COVER = String(new Date().getFullYear());
+const DEFAULT_YEAR_COVER = String(Math.max(2026, new Date().getFullYear()));
 
 export function sanitizeDocId(raw: string, prefix = 'id'): string {
   const cleaned = (raw || '')
@@ -948,7 +948,9 @@ export async function loadClientLedgerBundleCloud(
       monthCover: String(dirData.monthCover || DEFAULT_MONTH_COVER),
       yearCover: String(dirData.yearCover || DEFAULT_YEAR_COVER),
       customYears: Array.isArray(dirData.customYears)
-        ? dirData.customYears.map((s: unknown) => String(s))
+        ? dirData.customYears
+            .map((s: unknown) => String(s))
+            .filter((y) => y !== '2045' && y !== '5556')
         : [],
     };
   } catch (err) {
@@ -991,7 +993,9 @@ export function subscribeClientLedgerBundleCloud(
       monthCover: String(dirData.monthCover || DEFAULT_MONTH_COVER),
       yearCover: String(dirData.yearCover || DEFAULT_YEAR_COVER),
       customYears: Array.isArray(dirData.customYears)
-        ? dirData.customYears.map((s: unknown) => String(s))
+        ? dirData.customYears
+            .map((s: unknown) => String(s))
+            .filter((y) => y !== '2045' && y !== '5556')
         : [],
     });
   };

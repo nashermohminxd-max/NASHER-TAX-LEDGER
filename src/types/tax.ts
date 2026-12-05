@@ -69,6 +69,7 @@ export interface TinRecord {
   defaultCategory: TransactionCategory;
   defaultTaxStatus: TaxStatus;
   defaultPayeeClassification?: PayeeClassification;
+  defaultSupportingDocs?: string;
   defaultAccountTitle?: string;
   defaultWithholdingAgent?: YesNo;
   createdAt: string;

@@ -31,6 +31,7 @@ import {
   type ExportFormat,
   type ExportLedgerScope,
 } from '@/components/ExportMonthModal';
+import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useAuth } from '@/lib/authContext';
 import { subscribeBrowserSync } from '@/lib/browserSync';
 import { subscribeClientDirectoriesCloud } from '@/lib/firebaseStore';
@@ -42,7 +43,9 @@ import {
   listClientDirectories,
   listVaultFiles,
   loadClientLedgerBundle,
+  subscribeAdminDashboardSupabase,
 } from '@/lib/portalStore';
+import type { SyncStatus } from '@/lib/supabase';
 import { formatFileSize } from '@/lib/vaultService';
 import type { ClientDirectory, TaxClassification, VaultXlsxFile } from '@/types/portal';
 import type { LedgerMode, LedgerRow } from '@/types/tax';
@@ -107,6 +110,10 @@ export const AdminDashboardPage: React.FC = () => {
   const [exportLoading, setExportLoading] = useState(false);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
+    isSupabaseMode || isCloudSyncMode ? 'syncing' : 'local'
+  );
+  const [syncError, setSyncError] = useState<string | undefined>(undefined);
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
@@ -198,23 +205,40 @@ export const AdminDashboardPage: React.FC = () => {
 
   const loadMasterData = useCallback(async () => {
     setLoading(true);
+    if (isSupabaseMode || isCloudSyncMode) {
+      setSyncStatus('syncing');
+      setSyncError(undefined);
+    } else {
+      setSyncStatus('local');
+    }
     try {
       const [dirs, files] = await Promise.all([listClientDirectories(), listVaultFiles()]);
       setDirectories(dirs);
       setVaultFiles(files);
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('synced');
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to load admin data.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to load admin data.';
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [isCloudSyncMode, isSupabaseMode, showToast]);
 
   useEffect(() => {
     if (isCloudSyncMode && user && !clientId) {
       setLoading(true);
+      setSyncStatus('syncing');
       const unsub = subscribeClientDirectoriesCloud(user, (dirs) => {
         setDirectories(dirs);
         setLoading(false);
+        setSyncStatus('synced');
+        setSyncError(undefined);
         void listVaultFiles()
           .then((files) => setVaultFiles(files))
           .catch(() => undefined);
@@ -222,6 +246,40 @@ export const AdminDashboardPage: React.FC = () => {
       return () => unsub();
     }
     void loadMasterData();
+    if (isSupabaseMode && !clientId) {
+      const refreshSilent = () => {
+        setSyncStatus('syncing');
+        void Promise.all([listClientDirectories(), listVaultFiles()])
+          .then(([dirs, files]) => {
+            setDirectories(dirs);
+            setVaultFiles(files);
+            setSyncStatus('synced');
+            setSyncError(undefined);
+          })
+          .catch((err) => {
+            setSyncStatus('error');
+            setSyncError(err instanceof Error ? err.message : 'Sync failed.');
+          });
+      };
+
+      const unsubRealtime = subscribeAdminDashboardSupabase({
+        onDataChange: refreshSilent,
+        onStatusChange: (status, msg) => {
+          setSyncStatus(status);
+          setSyncError(msg);
+        },
+      });
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          refreshSilent();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+      return () => {
+        unsubRealtime();
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
+    }
     if (!isSupabaseMode && !clientId) {
       const refreshSilent = () => {
         void Promise.all([listClientDirectories(), listVaultFiles()])
@@ -461,13 +519,11 @@ export const AdminDashboardPage: React.FC = () => {
               {user?.email}
             </div>
             <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium leading-normal text-[#0B4DA2]">
-              {isCloudSyncMode ? (
+              {isCloudSyncMode || isSupabaseMode ? (
                 <>
                   <Cloud className="h-3 w-3 shrink-0" />
-                  <span>Cloud Sync Active</span>
+                  <span>{isSupabaseMode ? 'Supabase Sync Active' : 'Cloud Sync Active'}</span>
                 </>
-              ) : isSupabaseMode ? (
-                'Cloud Session'
               ) : (
                 'Browser Sync Active'
               )}
@@ -514,12 +570,17 @@ export const AdminDashboardPage: React.FC = () => {
                   Manage isolated taxpayer directories, client credentials, and workbook vaults.
                 </p>
                 <p className="sm:hidden text-[11px] font-medium leading-normal text-[#0B4DA2] truncate">
-                  {isCloudSyncMode ? 'NPB Admin · Cloud Sync' : 'NPB Admin Console'}
+                  {isCloudSyncMode || isSupabaseMode ? 'NPB Admin · Cloud Sync' : 'NPB Admin Console'}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <SyncStatusBadge
+                status={syncStatus}
+                errorMessage={syncError}
+                onRetry={isSupabaseMode || isCloudSyncMode ? () => void loadMasterData() : undefined}
+              />
               <button
                 type="button"
                 onClick={() => setShowCreateModal(true)}

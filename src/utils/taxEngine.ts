@@ -173,15 +173,19 @@ export function collectAvailableYears(
   rows: Pick<LedgerRow, 'date'>[],
   customYears: string[] = []
 ): string[] {
-  const set = new Set<string>(['2026', '2027', '2028', '2029', '2030']);
+  const excluded = new Set<string>(['2045', '5556']);
+  const set = new Set<string>(['2026']);
   const currentYear = String(new Date().getFullYear());
-  if (/^\d{4}$/.test(currentYear)) set.add(currentYear);
+  if (/^\d{4}$/.test(currentYear) && Number(currentYear) >= 2026 && !excluded.has(currentYear)) {
+    set.add(currentYear);
+  }
   customYears.forEach((y) => {
-    if (/^\d{4}$/.test(y.trim())) set.add(y.trim());
+    const clean = y.trim();
+    if (/^\d{4}$/.test(clean) && Number(clean) >= 2026 && !excluded.has(clean)) set.add(clean);
   });
   rows.forEach((r) => {
     const y = extractYearFromDate(r.date);
-    if (y) set.add(y);
+    if (/^\d{4}$/.test(y) && Number(y) >= 2026 && !excluded.has(y)) set.add(y);
   });
   return Array.from(set).sort((a, b) => Number(a) - Number(b));
 }
@@ -204,7 +208,7 @@ export function getLatestPeriodFromRows(rows: Pick<LedgerRow, 'month' | 'date'>[
   const now = new Date();
   const fallback: { month: string; year: string } = {
     month: FILING_MONTHS[now.getMonth()],
-    year: String(now.getFullYear()),
+    year: String(Math.max(2026, now.getFullYear())),
   };
   if (rows.length === 0) return fallback;
 

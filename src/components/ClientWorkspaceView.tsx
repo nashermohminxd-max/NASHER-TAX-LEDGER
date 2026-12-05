@@ -27,6 +27,7 @@ import {
 import { LedgerTable } from '@/components/LedgerTable';
 import { MonthCoverBar } from '@/components/MonthCoverBar';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useAuth } from '@/lib/authContext';
 import { emitBrowserSync, subscribeBrowserSync } from '@/lib/browserSync';
 import {
@@ -39,16 +40,20 @@ import {
   listVaultFiles,
   loadClientLedgerBundle,
   saveClientLedgerRows,
+  subscribeClientLedgerSupabase,
   syncConsolidatedPeriodToAdminVault,
+  updateClientWorkspacePrefsSupabase,
   updateLedgerAuditStatus,
   upsertSingleLedgerRows,
 } from '@/lib/portalStore';
+import type { SyncStatus } from '@/lib/supabase';
 import type { ClientDirectory } from '@/types/portal';
 import type {
   AuditStatus,
   LedgerEntryKind,
   LedgerMode,
   LedgerRow,
+  TinRecord,
 } from '@/types/tax';
 import {
   REGISTRY_KEYS,
@@ -99,6 +104,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
 
   const [salesRows, setSalesRows] = useState<LedgerRow[]>([]);
   const [expenseRows, setExpenseRows] = useState<LedgerRow[]>([]);
+  const [tinDirectory, setTinDirectory] = useState<TinRecord[]>([]);
   const [accountTitles, setAccountTitles] = useState<string[]>([]);
   const [monthCover, setMonthCover] = useState<string>('JANUARY');
   const [yearCover, setYearCover] = useState<string>('2026');
@@ -106,6 +112,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const [autoCalcEnabled, setAutoCalcEnabled] = useState<boolean>(() =>
     safeLoadJson<boolean>(REGISTRY_KEYS.AUTOCALC, true)
   );
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
+    isSupabaseMode || isCloudSyncMode ? 'syncing' : 'local'
+  );
+  const [syncError, setSyncError] = useState<string | undefined>(undefined);
 
   const [showComposer, setShowComposer] = useState<boolean>(true);
   const [editingRow, setEditingRow] = useState<LedgerRow | null>(null);
@@ -280,6 +290,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     reconciledClientRef.current = null;
 
     if (isCloudSyncMode) {
+      setSyncStatus('syncing');
       const unsub = subscribeClientLedgerBundleCloud(
         {
           clientId: client.id,
@@ -288,10 +299,20 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         },
         (bundle) => {
           if (!active) return;
+          const normalizedYearCover =
+            /^\d{4}$/.test(bundle.yearCover) &&
+            Number(bundle.yearCover) >= 2026 &&
+            bundle.yearCover !== '2045' &&
+            bundle.yearCover !== '5556'
+              ? bundle.yearCover
+              : '2026';
+          const cleanedCustomYears = bundle.customYears.filter(
+            (y) => y !== '2045' && y !== '5556'
+          );
           salesRowsRef.current = bundle.salesRows;
           expenseRowsRef.current = bundle.expenseRows;
           monthCoverRef.current = bundle.monthCover;
-          yearCoverRef.current = bundle.yearCover;
+          yearCoverRef.current = normalizedYearCover;
           lastCloudPrefsRef.current = {
             monthCover: bundle.monthCover,
             yearCover: bundle.yearCover,
@@ -300,10 +321,13 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           };
           setSalesRows(bundle.salesRows);
           setExpenseRows(bundle.expenseRows);
+          setTinDirectory(bundle.tinDirectory ?? []);
           setAccountTitles(bundle.accountTitles);
           setMonthCover(bundle.monthCover);
-          setYearCover(bundle.yearCover);
-          setCustomYears(bundle.customYears);
+          setYearCover(normalizedYearCover);
+          setCustomYears(cleanedCustomYears);
+          setSyncStatus('synced');
+          setSyncError(undefined);
           setLoading(false);
 
           if (reconciledClientRef.current !== client.id) {
@@ -322,6 +346,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       bundle: {
         salesRows: LedgerRow[];
         expenseRows: LedgerRow[];
+        tinDirectory?: TinRecord[];
         accountTitles: string[];
         monthCover: string;
         yearCover: string;
@@ -329,26 +354,35 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       },
       isInitialLoad: boolean
     ) => {
-      const nextCustomYears =
+      const rawCustomYears =
         bundle.customYears ?? safeLoadJson<string[]>(`${client.id}_custom_years_v1`, []);
+      const nextCustomYears = rawCustomYears.filter((y) => y !== '2045' && y !== '5556');
       const nextAutoCalc = safeLoadJson<boolean>(REGISTRY_KEYS.AUTOCALC, true);
+      const normalizedYearCover =
+        /^\d{4}$/.test(bundle.yearCover) &&
+        Number(bundle.yearCover) >= 2026 &&
+        bundle.yearCover !== '2045' &&
+        bundle.yearCover !== '5556'
+          ? bundle.yearCover
+          : '2026';
 
       salesRowsRef.current = bundle.salesRows;
       expenseRowsRef.current = bundle.expenseRows;
       monthCoverRef.current = bundle.monthCover;
-      yearCoverRef.current = bundle.yearCover;
+      yearCoverRef.current = normalizedYearCover;
       lastCloudPrefsRef.current = {
         monthCover: bundle.monthCover,
         yearCover: bundle.yearCover,
         accountTitlesJson: JSON.stringify(bundle.accountTitles),
-        customYearsJson: JSON.stringify(nextCustomYears),
+        customYearsJson: JSON.stringify(rawCustomYears),
         autoCalcEnabled: nextAutoCalc,
       };
       setSalesRows(bundle.salesRows);
       setExpenseRows(bundle.expenseRows);
+      setTinDirectory(bundle.tinDirectory ?? []);
       setAccountTitles(bundle.accountTitles);
       setMonthCover(bundle.monthCover);
-      setYearCover(bundle.yearCover);
+      setYearCover(normalizedYearCover);
       setCustomYears(nextCustomYears);
       setAutoCalcEnabled(nextAutoCalc);
       if (isInitialLoad) {
@@ -358,21 +392,73 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       }
     };
 
+    if (isSupabaseMode) {
+      setSyncStatus('syncing');
+    } else {
+      setSyncStatus('local');
+    }
+
     loadClientLedgerBundle(client.id)
       .then((bundle) => {
         if (!active) return;
         applyLoadedBundle(bundle, true);
+        if (isSupabaseMode) {
+          setSyncStatus('synced');
+          setSyncError(undefined);
+        }
       })
       .catch((err) => {
-        if (active) showToast(err instanceof Error ? err.message : 'Failed loading workspace.', 'error');
+        const msg = err instanceof Error ? err.message : 'Failed loading workspace.';
+        if (active) {
+          if (isSupabaseMode) {
+            setSyncStatus('error');
+            setSyncError(msg);
+          }
+          showToast(msg, 'error');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
       });
 
     if (isSupabaseMode) {
+      const refreshFromSupabase = () => {
+        if (!active) return;
+        setSyncStatus('syncing');
+        void loadClientLedgerBundle(client.id)
+          .then((bundle) => {
+            if (!active) return;
+            applyLoadedBundle(bundle, false);
+            setSyncStatus('synced');
+            setSyncError(undefined);
+          })
+          .catch((err) => {
+            if (!active) return;
+            setSyncStatus('error');
+            setSyncError(err instanceof Error ? err.message : 'Sync failed.');
+          });
+      };
+
+      const unsubRealtime = subscribeClientLedgerSupabase(client.id, {
+        onBundleChange: refreshFromSupabase,
+        onStatusChange: (status, msg) => {
+          if (!active) return;
+          setSyncStatus(status);
+          setSyncError(msg);
+        },
+      });
+
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          refreshFromSupabase();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+
       return () => {
         active = false;
+        unsubRealtime();
+        document.removeEventListener('visibilitychange', onVisibility);
       };
     }
 
@@ -434,7 +520,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     }
     if (isCloudSyncMode) {
       void updateClientWorkspacePrefsCloud(client.id, { monthCover }).catch(() => undefined);
-    } else if (!isSupabaseMode) {
+    } else if (isSupabaseMode) {
+      void updateClientWorkspacePrefsSupabase(client.id, { monthCover }).catch(() => undefined);
+    } else {
       emitBrowserSync('PREFS', client.id);
     }
   }, [client.id, isCloudSyncMode, isSupabaseMode, monthCover, loading]);
@@ -449,7 +537,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     }
     if (isCloudSyncMode) {
       void updateClientWorkspacePrefsCloud(client.id, { yearCover }).catch(() => undefined);
-    } else if (!isSupabaseMode) {
+    } else if (isSupabaseMode) {
+      void updateClientWorkspacePrefsSupabase(client.id, { yearCover }).catch(() => undefined);
+    } else {
       emitBrowserSync('PREFS', client.id);
     }
   }, [client.id, isCloudSyncMode, isSupabaseMode, yearCover, loading]);
@@ -465,7 +555,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     }
     if (isCloudSyncMode) {
       void updateClientWorkspacePrefsCloud(client.id, { accountTitles }).catch(() => undefined);
-    } else if (!isSupabaseMode) {
+    } else if (isSupabaseMode) {
+      void updateClientWorkspacePrefsSupabase(client.id, { accountTitles }).catch(() => undefined);
+    } else {
       emitBrowserSync('PREFS', client.id);
     }
   }, [client.id, isCloudSyncMode, isSupabaseMode, accountTitles, loading]);
@@ -480,7 +572,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     }
     if (isCloudSyncMode) {
       void updateClientWorkspacePrefsCloud(client.id, { customYears }).catch(() => undefined);
-    } else if (!isSupabaseMode) {
+    } else if (isSupabaseMode) {
+      void updateClientWorkspacePrefsSupabase(client.id, { customYears }).catch(() => undefined);
+    } else {
       emitBrowserSync('PREFS', client.id);
     }
   }, [client.id, isCloudSyncMode, isSupabaseMode, customYears, loading]);
@@ -564,10 +658,32 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     [salesSummary.vat, expensesSummary.vat]
   );
 
+  const retryManualSync = useCallback(async () => {
+    if (!isSupabaseMode && !isCloudSyncMode) return;
+    setSyncStatus('syncing');
+    setSyncError(undefined);
+    try {
+      const bundle = await loadClientLedgerBundle(client.id);
+      salesRowsRef.current = bundle.salesRows;
+      expenseRowsRef.current = bundle.expenseRows;
+      setSalesRows(bundle.salesRows);
+      setExpenseRows(bundle.expenseRows);
+      setTinDirectory(bundle.tinDirectory ?? []);
+      setAccountTitles(bundle.accountTitles);
+      setSyncStatus('synced');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sync with cloud database.';
+      setSyncStatus('error');
+      setSyncError(msg);
+      showToast(msg, 'error');
+    }
+  }, [client.id, isCloudSyncMode, isSupabaseMode, showToast]);
+
   const handleSaveRows = async (
     newRows: LedgerRow[],
     replaceRowId?: string
   ) => {
+    if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
     try {
       const tagged = newRows.map((r) => ({
         ...r,
@@ -610,8 +726,17 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
             : `Saved entry (${ledgerTab === 'EXPENSE' ? 'EXPENSES' : 'SALES'}) & synced to Admin Storage.`
         );
       }
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('synced');
+        setSyncError(undefined);
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to save entry.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to save entry.';
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
     }
   };
 
@@ -651,6 +776,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   };
 
   const handleDeleteRow = async (id: string) => {
+    if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
     try {
       const targetRow = (
         ledgerTab === 'SALES' ? salesRowsRef.current : expenseRowsRef.current
@@ -661,13 +787,23 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       if (targetRow) {
         await syncPeriodsToAdminVault(ledgerTab, nextRows, [targetRow]);
       }
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('synced');
+        setSyncError(undefined);
+      }
       showToast('Deleted entry & updated Admin Storage.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to delete entry.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to delete entry.';
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
     }
   };
 
   const handleFixMathRow = async (row: LedgerRow) => {
+    if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
     try {
       const fixed = recalculateExistingRow(row, taxMode);
       await upsertSingleLedgerRows({
@@ -679,15 +815,25 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       });
       const nextRows = setActiveTabRows((prev) => prev.map((r) => (r.id === row.id ? fixed : r)));
       await syncPeriodsToAdminVault(ledgerTab, nextRows, [fixed]);
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('synced');
+        setSyncError(undefined);
+      }
       showToast('Recalculated VAT & Withholding Taxes and updated Admin Storage.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to recalculate entry.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to recalculate entry.';
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
     }
   };
 
   const handleComputeActualRow = async (row: LedgerRow) => {
     const expected = getRowExpectedActual(row, taxMode);
     if (expected === null) return;
+    if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
     try {
       const updated: LedgerRow = { ...row, actual: expected, updatedAt: new Date().toISOString() };
       await upsertSingleLedgerRows({
@@ -699,13 +845,23 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       });
       const nextRows = setActiveTabRows((prev) => prev.map((r) => (r.id === row.id ? updated : r)));
       await syncPeriodsToAdminVault(ledgerTab, nextRows, [updated]);
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('synced');
+        setSyncError(undefined);
+      }
       showToast(`Set ACTUAL to ₱${formatAccounting(expected)} & updated Admin Storage.`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update ACTUAL amount.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to update ACTUAL amount.';
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
     }
   };
 
   const handleSetAuditStatus = async (rowId: string, status: AuditStatus) => {
+    if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
     try {
       const targetRow = (
         ledgerTab === 'SALES' ? salesRowsRef.current : expenseRowsRef.current
@@ -719,9 +875,18 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       if (targetRow) {
         await syncPeriodsToAdminVault(ledgerTab, nextRows, [targetRow]);
       }
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('synced');
+        setSyncError(undefined);
+      }
       showToast(`Marked entry as ${status}.`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed updating audit status.', 'error');
+      const msg = err instanceof Error ? err.message : 'Failed updating audit status.';
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
     }
   };
 
@@ -745,6 +910,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       const targetKind: LedgerEntryKind =
         result.detectedMode === 'SALES' ? 'SALES' : 'EXPENSE';
 
+      if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
       const persisted = await upsertSingleLedgerRows({
         clientId: client.id,
         entryKind: targetKind,
@@ -761,13 +927,22 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       setLedgerTab(targetKind);
       setSection('LEDGER');
       await syncPeriodsToAdminVault(targetKind, nextRows, persisted, latest.month, latest.year);
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('synced');
+        setSyncError(undefined);
+      }
       showToast(
         `Imported ${persisted.length} ${
           targetKind === 'EXPENSE' ? 'EXPENSES' : 'SALES'
         } rows & saved to Admin Storage.`
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to parse CSV file.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to parse CSV file.';
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
     }
     e.target.value = '';
   };
@@ -826,6 +1001,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const handleConfirmModalAction = async () => {
     try {
       if (confirmAction === 'CLEAR_LEDGER') {
+        if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
         const toRemove = allModeRows.filter((r) => rowMatchesPeriod(r, monthCover, yearCover));
         await clearLedgerRowsPeriodRemote(
           client.id,
@@ -837,6 +1013,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         );
         setEditingRow(null);
         await syncPeriodsToAdminVault(ledgerTab, nextRows, toRemove);
+        if (isSupabaseMode || isCloudSyncMode) {
+          setSyncStatus('synced');
+          setSyncError(undefined);
+        }
         showToast(
           `Cleared ${toRemove.length} ${
             ledgerTab === 'EXPENSE' ? 'EXPENSES' : 'SALES'
@@ -844,7 +1024,12 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         );
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to clear period rows.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to clear period rows.';
+      if (isSupabaseMode || isCloudSyncMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
     } finally {
       setConfirmAction(null);
     }
@@ -951,10 +1136,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
               {user?.email}
             </div>
             <div className="mt-0.5 inline-flex items-center gap-1 uppercase tracking-wider text-[10px] font-medium leading-normal text-[#0B4DA2]">
-              {isCloudSyncMode ? (
+              {isCloudSyncMode || isSupabaseMode ? (
                 <>
                   <Cloud className="h-3 w-3 shrink-0" />
-                  <span>{user?.role} · Cloud Sync</span>
+                  <span>{user?.role} · {isSupabaseMode ? 'Supabase Sync' : 'Cloud Sync'}</span>
                 </>
               ) : (
                 <span>Role: {user?.role} · Browser Sync</span>
@@ -1028,6 +1213,11 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <SyncStatusBadge
+                status={syncStatus}
+                errorMessage={syncError}
+                onRetry={isSupabaseMode || isCloudSyncMode ? () => void retryManualSync() : undefined}
+              />
               <PWAInstallButton />
               <button
                 type="button"
@@ -1233,6 +1423,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                         }}
                         accountTitles={accountTitles}
                         knownRows={taxMode === 'SALES' ? salesRows : expenseRows}
+                        tinDirectory={tinDirectory}
                         onUpdateAccountTitles={setAccountTitles}
                         autoCalcEnabled={autoCalcEnabled}
                         onToggleAutoCalc={setAutoCalcEnabled}
@@ -1386,10 +1577,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                   {user?.email}
                 </div>
                 <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B4DA2]">
-                  {isCloudSyncMode ? (
+                  {isCloudSyncMode || isSupabaseMode ? (
                     <>
                       <Cloud className="h-3.5 w-3.5 shrink-0" />
-                      <span>{user?.role} · Cloud Sync</span>
+                      <span>{user?.role} · {isSupabaseMode ? 'Supabase Sync' : 'Cloud Sync'}</span>
                     </>
                   ) : (
                     <span>Role: {user?.role} · Browser Sync</span>

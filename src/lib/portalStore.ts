@@ -7,7 +7,7 @@ import {
   clearRateLimit,
   recordRateLimitFailure,
 } from '@/lib/rateLimit';
-import { createEphemeralSignUpClient, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { createEphemeralSignUpClient, isSupabaseConfigured, supabase, type SyncStatus } from '@/lib/supabase';
 import { emitBrowserSync } from '@/lib/browserSync';
 import { auth as firebaseAuth, isFirebaseConfigured } from '@/lib/firebase';
 import {
@@ -45,6 +45,7 @@ import {
 } from '@/lib/vaultService';
 import type {
   ClientDirectory,
+  ClientWorkspacePrefs,
   TaxClassification,
   UserProfile,
   UserRole,
@@ -70,7 +71,7 @@ import {
   seedEmptyClientWorkspace,
   slugifyClientName,
 } from '@/utils/clientStorage';
-import { extractYearFromDate, formatTin, normalizeTinDigits } from '@/utils/taxEngine';
+import { extractYearFromDate, formatTin, isValidTinDigits, normalizeTinDigits } from '@/utils/taxEngine';
 import { buildConsolidatedFilingXlsxBlob } from '@/utils/xlsxExport';
 
 const PORTAL_KEYS = {
@@ -107,9 +108,42 @@ function toUuidLikeId(): string {
   return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function isUuidString(val: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    val
+  );
+}
+
 // ----------------------------------------------------------------------------
 // DB Row Mappers (Supabase <-> Frontend Types)
 // ----------------------------------------------------------------------------
+
+function parseWorkspacePrefs(raw: unknown): ClientWorkspacePrefs | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const prefs: ClientWorkspacePrefs = {};
+  if (typeof obj.monthCover === 'string' && obj.monthCover.trim()) {
+    prefs.monthCover = obj.monthCover.trim().toUpperCase();
+  }
+  if (typeof obj.yearCover === 'string' && obj.yearCover.trim()) {
+    prefs.yearCover = obj.yearCover.trim();
+  }
+  if (Array.isArray(obj.customYears)) {
+    prefs.customYears = obj.customYears
+      .map((y) => String(y).trim())
+      .filter((y) => /^\d{4}$/.test(y) && Number(y) >= 2026 && y !== '2045' && y !== '5556');
+  }
+  if (Array.isArray(obj.accountTitles)) {
+    const titles = obj.accountTitles
+      .map((t) => stripControlChars(String(t)).toUpperCase())
+      .filter(Boolean);
+    if (titles.length > 0) prefs.accountTitles = Array.from(new Set(titles));
+  }
+  if (typeof obj.autoCalcEnabled === 'boolean') {
+    prefs.autoCalcEnabled = obj.autoCalcEnabled;
+  }
+  return prefs;
+}
 
 function mapDirectoryFromDb(row: Record<string, unknown>, assignedEmail?: string): ClientDirectory {
   return {
@@ -119,9 +153,11 @@ function mapDirectoryFromDb(row: Record<string, unknown>, assignedEmail?: string
     tradeName: String(row.trade_name ?? ''),
     tin: String(row.tin ?? ''),
     rdoCode: String(row.rdo_code ?? ''),
+    address: row.address ? String(row.address) : '',
     taxClassification: row.tax_classification === 'NON_VAT' ? 'NON_VAT' : 'VAT',
     storageQuotaBytes: Number(row.storage_quota_bytes ?? DEFAULT_QUOTA_BYTES),
     assignedEmail,
+    workspacePrefs: parseWorkspacePrefs(row.workspace_prefs),
     createdAt: String(row.created_at ?? new Date().toISOString()),
     updatedAt: String(row.updated_at ?? new Date().toISOString()),
   };
@@ -171,10 +207,17 @@ function mapLedgerRowFromDb(row: Record<string, unknown>): LedgerRow {
     const n = Number(val);
     return Number.isFinite(n) ? n : null;
   };
+  const rawType = String(row.entry_type ?? 'SALES').toUpperCase();
+  const normalizedKind: LedgerEntryKind =
+    rawType === 'EXPENSE' || rawType === 'EXPENSES'
+      ? 'EXPENSE'
+      : rawType === 'PURCHASES'
+      ? 'PURCHASES'
+      : 'SALES';
   return {
     id: String(row.id),
     splitGroupId: row.split_group_id ? String(row.split_group_id) : undefined,
-    entryKind: (row.entry_type as LedgerEntryKind) || 'SALES',
+    entryKind: normalizedKind,
     auditStatus: (row.audit_status as AuditStatus) || 'PENDING',
     auditNote: row.audit_note ? String(row.audit_note) : '',
     date: String(row.tx_date ?? ''),
@@ -217,7 +260,7 @@ function mapLedgerRowToDb(
   createdBy?: string
 ): Record<string, unknown> {
   return {
-    id: row.id.startsWith('row-') ? toUuidLikeId() : row.id,
+    id: isUuidString(row.id) ? row.id : toUuidLikeId(),
     client_directory_id: clientDirectoryId,
     entry_type: entryType,
     audit_status: row.auditStatus ?? 'PENDING',
@@ -225,7 +268,7 @@ function mapLedgerRowToDb(
     split_group_id: row.splitGroupId ?? null,
     tx_date: row.date ?? '',
     filing_month: row.month ?? '',
-    filing_year: extractYearFromDate(row.date) || String(new Date().getFullYear()),
+    filing_year: extractYearFromDate(row.date) || String(Math.max(2026, new Date().getFullYear())),
     branch_trade_name: row.branchTradeName ?? '',
     payor: row.payor ?? '',
     tin: row.tin ?? '',
@@ -252,7 +295,7 @@ function mapLedgerRowToDb(
     remarks: row.remarks ?? '',
     apply_govt_vat_5: row.applyGovtVat5,
     manual_override: row.manualOverride,
-    ...(createdBy ? { created_by: createdBy } : {}),
+    ...(createdBy && isUuidString(createdBy) ? { created_by: createdBy } : {}),
   };
 }
 
@@ -270,6 +313,7 @@ function mapTinFromDb(row: Record<string, unknown>): TinRecord {
     defaultTaxStatus: row.default_tax_status === 'NON_VAT' ? 'NON_VAT' : 'VATABLE',
     defaultPayeeClassification:
       (row.default_payee_classification as TinRecord['defaultPayeeClassification']) || 'CORP',
+    defaultSupportingDocs: row.default_supporting_docs ? String(row.default_supporting_docs) : '',
     defaultAccountTitle: String(row.default_account_title ?? ''),
     defaultWithholdingAgent: row.default_withholding_agent === 'NO' ? 'NO' : 'YES',
     createdAt: String(row.created_at ?? new Date().toISOString()),
@@ -987,23 +1031,33 @@ export async function loadClientLedgerBundle(clientId: string): Promise<ClientLe
       accountTitles: ws.accountTitles,
       monthCover: ws.monthCover,
       yearCover: ws.yearCover,
-      customYears: safeLoadJson<string[]>(`${clientId}_custom_years_v1`, []),
+      customYears: safeLoadJson<string[]>(`${clientId}_custom_years_v1`, []).filter(
+        (y) => y !== '2045' && y !== '5556'
+      ),
     };
   }
 
-  const [{ data: entryData, error: entryError }, { data: tinData, error: tinError }] =
-    await Promise.all([
-      supabase
-        .from('ledger_entries')
-        .select('*')
-        .eq('client_directory_id', clientId)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('tin_directory')
-        .select('*')
-        .eq('client_directory_id', clientId)
-        .order('updated_at', { ascending: false }),
-    ]);
+  const [
+    { data: entryData, error: entryError },
+    { data: tinData, error: tinError },
+    { data: dirData },
+  ] = await Promise.all([
+    supabase
+      .from('ledger_entries')
+      .select('*')
+      .eq('client_directory_id', clientId)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('tin_directory')
+      .select('*')
+      .eq('client_directory_id', clientId)
+      .order('updated_at', { ascending: false }),
+    supabase
+      .from('client_directories')
+      .select('workspace_prefs')
+      .eq('id', clientId)
+      .maybeSingle(),
+  ]);
 
   if (entryError) throw new Error(entryError.message);
   if (tinError) throw new Error(tinError.message);
@@ -1012,10 +1066,21 @@ export async function loadClientLedgerBundle(clientId: string): Promise<ClientLe
     mapLedgerRowFromDb(r as Record<string, unknown>)
   );
 
+  const prefs = parseWorkspacePrefs((dirData as Record<string, unknown> | null)?.workspace_prefs);
   const keys = getClientStorageKeys(clientId);
-  const savedMonth = safeLoadJson<string>(keys.MONTH_COVER, '');
-  const savedYear = safeLoadJson<string>(keys.YEAR_COVER, '');
-  const accountTitles = safeLoadJson<string[]>(keys.ACCOUNT_TITLES, DEFAULT_ACCOUNT_TITLES);
+  const savedMonth = prefs?.monthCover || safeLoadJson<string>(keys.MONTH_COVER, '');
+  const savedYearRaw = prefs?.yearCover || safeLoadJson<string>(keys.YEAR_COVER, '');
+  const savedYear =
+    /^\d{4}$/.test(savedYearRaw) && Number(savedYearRaw) >= 2026
+      ? savedYearRaw
+      : String(Math.max(2026, new Date().getFullYear()));
+  const accountTitles =
+    prefs?.accountTitles && prefs.accountTitles.length > 0
+      ? prefs.accountTitles
+      : safeLoadJson<string[]>(keys.ACCOUNT_TITLES, DEFAULT_ACCOUNT_TITLES);
+  const customYears = (
+    prefs?.customYears ?? safeLoadJson<string[]>(`${clientId}_custom_years_v1`, [])
+  ).filter((y) => y !== '2045' && y !== '5556');
   const now = new Date();
   const monthNames = [
     'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
@@ -1025,11 +1090,265 @@ export async function loadClientLedgerBundle(clientId: string): Promise<ClientLe
   return {
     salesRows: allEntries.filter((r) => r.entryKind === 'SALES'),
     purchasesRows: allEntries.filter((r) => r.entryKind === 'PURCHASES'),
-    expenseRows: allEntries.filter((r) => r.entryKind === 'EXPENSE'),
+    expenseRows: allEntries.filter((r) => r.entryKind === 'EXPENSE' || r.entryKind === 'PURCHASES'),
     tinDirectory: (tinData ?? []).map((t) => mapTinFromDb(t as Record<string, unknown>)),
     accountTitles,
     monthCover: savedMonth || monthNames[now.getMonth()],
-    yearCover: savedYear || String(now.getFullYear()),
+    yearCover: savedYear,
+    customYears,
+  };
+}
+
+export async function updateClientWorkspacePrefsSupabase(
+  clientId: string,
+  patch: Partial<ClientWorkspacePrefs>
+): Promise<void> {
+  await requireDirectoryAccess(clientId);
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    const { data: currentRow, error: readErr } = await supabase
+      .from('client_directories')
+      .select('workspace_prefs')
+      .eq('id', clientId)
+      .maybeSingle();
+    if (readErr) return;
+    const current = parseWorkspacePrefs(
+      (currentRow as Record<string, unknown> | null)?.workspace_prefs
+    ) ?? {};
+    const merged: ClientWorkspacePrefs = { ...current, ...patch };
+    await supabase
+      .from('client_directories')
+      .update({ workspace_prefs: merged })
+      .eq('id', clientId);
+  } catch {
+    // non-fatal if workspace_prefs column is not yet present
+  }
+}
+
+export async function upsertTinRecordsFromRows(params: {
+  clientId: string;
+  rows: LedgerRow[];
+}): Promise<void> {
+  const { clientId, rows } = params;
+  await requireDirectoryAccess(clientId);
+
+  const byDigits = new Map<string, LedgerRow>();
+  rows.forEach((r) => {
+    const digits = normalizeTinDigits(r.tin);
+    if (!isValidTinDigits(digits) || !r.payor?.trim()) return;
+    byDigits.set(digits, r);
+  });
+  if (byDigits.size === 0) return;
+
+  if (isCloudSyncActive()) {
+    return;
+  }
+
+  const now = new Date().toISOString();
+  if (!isSupabaseConfigured || !supabase) {
+    const keys = getClientStorageKeys(clientId);
+    const existing = safeLoadJson<TinRecord[]>(keys.TINS, []);
+    const map = new Map(existing.map((rec) => [rec.digits, rec]));
+    byDigits.forEach((row, digits) => {
+      const prev = map.get(digits);
+      map.set(digits, {
+        id: prev?.id ?? toUuidLikeId(),
+        tin: formatTin(digits) || row.tin,
+        digits,
+        payor: row.payor.trim().toUpperCase(),
+        branchTradeName: (row.branchTradeName ?? '').trim().toUpperCase(),
+        address: (row.address ?? '').trim().toUpperCase(),
+        address2: (row.address2 ?? '').trim().toUpperCase(),
+        defaultPrivateOrGovt: row.privateOrGovt ?? 'PRIVATE',
+        defaultCategory: row.category ?? 'GOODS',
+        defaultTaxStatus: (row.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT',
+        defaultPayeeClassification: row.payeeClassification ?? prev?.defaultPayeeClassification ?? 'CORP',
+        defaultSupportingDocs:
+          (row.supportingDocs ?? '').trim().toUpperCase() || prev?.defaultSupportingDocs || '',
+        defaultAccountTitle:
+          (row.accountTitle ?? '').trim().toUpperCase() || prev?.defaultAccountTitle || '',
+        defaultWithholdingAgent: row.withholdingAgent ?? prev?.defaultWithholdingAgent ?? 'YES',
+        createdAt: prev?.createdAt ?? now,
+        updatedAt: now,
+      });
+    });
+    safeSaveJson(keys.TINS, Array.from(map.values()));
+    return;
+  }
+
+  const payload = Array.from(byDigits.entries()).map(([digits, row]) => ({
+    client_directory_id: clientId,
+    tin: formatTin(digits) || row.tin,
+    digits,
+    payor: stripControlChars(row.payor).toUpperCase().slice(0, 250),
+    branch_trade_name: stripControlChars(row.branchTradeName ?? '').toUpperCase().slice(0, 200),
+    address: stripControlChars(row.address ?? '').toUpperCase().slice(0, 300),
+    address2: stripControlChars(row.address2 ?? '').toUpperCase().slice(0, 300),
+    default_private_or_govt: row.privateOrGovt === 'GOVT' ? 'GOVT' : 'PRIVATE',
+    default_category: row.category ?? 'GOODS',
+    default_tax_status: (row.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT',
+    default_payee_classification: row.payeeClassification ?? 'CORP',
+    default_supporting_docs: stripControlChars(row.supportingDocs ?? '').toUpperCase().slice(0, 120),
+    default_account_title: stripControlChars(row.accountTitle ?? '').toUpperCase().slice(0, 150),
+    default_withholding_agent: row.withholdingAgent === 'NO' ? 'NO' : 'YES',
+  }));
+
+  const { error } = await supabase
+    .from('tin_directory')
+    .upsert(payload, { onConflict: 'client_directory_id,digits' });
+  if (error) {
+    // Fallback if older Supabase schema doesn't yet include default_supporting_docs
+    if (error.message?.includes('default_supporting_docs')) {
+      const stripped = payload.map(({ default_supporting_docs: _ignored, ...rest }) => rest);
+      await supabase
+        .from('tin_directory')
+        .upsert(stripped, { onConflict: 'client_directory_id,digits' });
+    } else {
+      throw new Error(error.message);
+    }
+  }
+}
+
+export function subscribeClientLedgerSupabase(
+  clientId: string,
+  handlers: {
+    onBundleChange: () => void;
+    onStatusChange?: (status: SyncStatus, message?: string) => void;
+  }
+): () => void {
+  if (!isSupabaseConfigured || !supabase) {
+    return () => undefined;
+  }
+
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const triggerRefresh = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      handlers.onBundleChange();
+    }, 120);
+  };
+
+  handlers.onStatusChange?.('syncing');
+  const channelName = `npb-ledger-${clientId}-${Math.random().toString(36).slice(2, 8)}`;
+  const channel = supabase
+    .channel(channelName)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'ledger_entries',
+        filter: `client_directory_id=eq.${clientId}`,
+      },
+      triggerRefresh
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'tin_directory',
+        filter: `client_directory_id=eq.${clientId}`,
+      },
+      triggerRefresh
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'client_directories',
+        filter: `id=eq.${clientId}`,
+      },
+      triggerRefresh
+    )
+    .subscribe((status, err) => {
+      if (status === 'SUBSCRIBED') {
+        handlers.onStatusChange?.('synced');
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        handlers.onStatusChange?.('error', err?.message || 'Realtime connection interrupted.');
+      }
+    });
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    void supabase?.removeChannel(channel);
+  };
+}
+
+export function subscribeAdminDashboardSupabase(handlers: {
+  onDataChange: () => void;
+  onStatusChange?: (status: SyncStatus, message?: string) => void;
+}): () => void {
+  if (!isSupabaseConfigured || !supabase) {
+    return () => undefined;
+  }
+
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const triggerRefresh = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      handlers.onDataChange();
+    }, 150);
+  };
+
+  handlers.onStatusChange?.('syncing');
+  const channelName = `npb-admin-${Math.random().toString(36).slice(2, 8)}`;
+  const channel = supabase
+    .channel(channelName)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'client_directories' },
+      triggerRefresh
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'xlsx_files' },
+      triggerRefresh
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'user_profiles' },
+      triggerRefresh
+    )
+    .subscribe((status, err) => {
+      if (status === 'SUBSCRIBED') {
+        handlers.onStatusChange?.('synced');
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        handlers.onStatusChange?.('error', err?.message || 'Realtime connection interrupted.');
+      }
+    });
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    void supabase?.removeChannel(channel);
+  };
+}
+
+export function subscribeClientDirectorySupabase(
+  clientId: string,
+  onDirectoryChange: () => void
+): () => void {
+  if (!isSupabaseConfigured || !supabase) {
+    return () => undefined;
+  }
+  const channelName = `npb-client-dir-${clientId}-${Math.random().toString(36).slice(2, 8)}`;
+  const channel = supabase
+    .channel(channelName)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'client_directories',
+        filter: `id=eq.${clientId}`,
+      },
+      () => onDirectoryChange()
+    )
+    .subscribe();
+
+  return () => {
+    void supabase?.removeChannel(channel);
   };
 }
 
@@ -1103,7 +1422,7 @@ export async function upsertSingleLedgerRows(params: {
     }
     return {
       ...res.data,
-      id: res.data.id.startsWith('row-') ? toUuidLikeId() : res.data.id,
+      id: isUuidString(res.data.id) ? res.data.id : toUuidLikeId(),
       entryKind: params.entryKind,
       auditStatus:
         sessionUser.role === 'admin'
@@ -1126,6 +1445,7 @@ export async function upsertSingleLedgerRows(params: {
   }
 
   if (!isSupabaseConfigured || !supabase) {
+    await upsertTinRecordsFromRows({ clientId: params.clientId, rows: withIds }).catch(() => undefined);
     return withIds;
   }
 
@@ -1138,6 +1458,7 @@ export async function upsertSingleLedgerRows(params: {
     .select('*');
 
   if (error) throw new Error(error.message);
+  await upsertTinRecordsFromRows({ clientId: params.clientId, rows: withIds }).catch(() => undefined);
   return (data ?? []).map((d) => mapLedgerRowFromDb(d as Record<string, unknown>));
 }
 

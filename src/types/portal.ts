@@ -4,6 +4,14 @@ export type TaxClassification = 'VAT' | 'NON_VAT';
 
 export type VaultEntryScope = 'GENERAL' | 'SALES' | 'PURCHASES' | 'EXPENSE' | 'SLP';
 
+export interface ClientWorkspacePrefs {
+  monthCover?: string;
+  yearCover?: string;
+  customYears?: string[];
+  accountTitles?: string[];
+  autoCalcEnabled?: boolean;
+}
+
 export interface ClientDirectory {
   id: string;
   slug: string;
@@ -11,9 +19,11 @@ export interface ClientDirectory {
   tradeName: string;
   tin: string;
   rdoCode: string;
+  address?: string;
   taxClassification: TaxClassification;
   storageQuotaBytes: number;
   assignedEmail?: string;
+  workspacePrefs?: ClientWorkspacePrefs;
   createdAt: string;
   updatedAt: string;
 }

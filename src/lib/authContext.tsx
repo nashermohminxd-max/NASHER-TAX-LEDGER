@@ -191,8 +191,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           })
         : () => undefined;
 
+    let unsubFirebase: (() => void) | null = null;
     if (isFirebaseConfigured) {
-      const unsubFirebase = onAuthStateChanged(firebaseAuth, async (fbUser) => {
+      unsubFirebase = onAuthStateChanged(firebaseAuth, async (fbUser) => {
         if (!mounted) return;
         if (fbUser && fbUser.emailVerified) {
           try {
@@ -206,41 +207,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         await restoreFallbackSession();
       });
-
-      return () => {
-        mounted = false;
-        unsubFirebase();
-        unsubBrowserSync();
-      };
+    } else {
+      void restoreFallbackSession();
     }
 
-    void restoreFallbackSession();
-
-    if (!isSupabaseConfigured || !supabase) {
-      return () => {
-        mounted = false;
-        unsubBrowserSync();
-      };
+    let unsubSupabase: (() => void) | null = null;
+    if (isSupabaseConfigured && supabase) {
+      const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
+        if (!mounted) return;
+        // Skip overriding an active Firebase Cloud Sync session
+        if (isFirebaseConfigured && firebaseAuth.currentUser?.emailVerified) {
+          return;
+        }
+        if (!session?.user) {
+          if (event === 'SIGNED_OUT') {
+            setActiveSessionUser(null);
+            setUser(null);
+          }
+          return;
+        }
+        await hydrateFromSupabase(
+          session.user.id,
+          session.user.email,
+          session.user.user_metadata as Record<string, unknown>
+        );
+      });
+      unsubSupabase = () => sub.subscription.unsubscribe();
     }
-
-    const { data: sub } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      if (!mounted) return;
-      if (!session?.user) {
-        setActiveSessionUser(null);
-        setUser(null);
-        return;
-      }
-      await hydrateFromSupabase(
-        session.user.id,
-        session.user.email,
-        session.user.user_metadata as Record<string, unknown>
-      );
-    });
 
     return () => {
       mounted = false;
+      unsubFirebase?.();
       unsubBrowserSync();
-      sub.subscription.unsubscribe();
+      unsubSupabase?.();
     };
   }, [hydrateFromFirebase, hydrateFromSupabase]);
 

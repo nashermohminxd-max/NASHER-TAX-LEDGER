@@ -15,13 +15,19 @@ CREATE TABLE IF NOT EXISTS public.client_directories (
   trade_name text NOT NULL DEFAULT '',
   tin text NOT NULL DEFAULT '',
   rdo_code text NOT NULL DEFAULT '',
+  address text NOT NULL DEFAULT '',
   tax_classification text NOT NULL DEFAULT 'VAT'
     CHECK (tax_classification IN ('VAT', 'NON_VAT')),
   storage_quota_bytes bigint NOT NULL DEFAULT 5368709120, -- 5 GB default per client
+  workspace_prefs jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.client_directories
+  ADD COLUMN IF NOT EXISTS address text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS workspace_prefs jsonb NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_client_directories_slug ON public.client_directories(slug);
 CREATE INDEX IF NOT EXISTS idx_client_directories_tin ON public.client_directories(tin);
@@ -58,7 +64,7 @@ GRANT SELECT ON public.profiles TO authenticated;
 CREATE TABLE IF NOT EXISTS public.ledger_entries (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   client_directory_id uuid NOT NULL REFERENCES public.client_directories(id) ON DELETE CASCADE,
-  entry_type text NOT NULL CHECK (entry_type IN ('SALES', 'PURCHASES', 'EXPENSE')),
+  entry_type text NOT NULL CHECK (entry_type IN ('SALES', 'PURCHASES', 'EXPENSE', 'EXPENSES')),
   audit_status text NOT NULL DEFAULT 'PENDING'
     CHECK (audit_status IN ('PENDING', 'APPROVED', 'FLAGGED')),
   audit_note text NOT NULL DEFAULT '',
@@ -125,12 +131,16 @@ CREATE TABLE IF NOT EXISTS public.tin_directory (
   default_tax_status text NOT NULL DEFAULT 'VATABLE'
     CHECK (default_tax_status IN ('VATABLE', 'NON_VAT')),
   default_payee_classification text DEFAULT 'CORP',
+  default_supporting_docs text NOT NULL DEFAULT '',
   default_account_title text DEFAULT '',
   default_withholding_agent text DEFAULT 'YES',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (client_directory_id, digits)
 );
+
+ALTER TABLE public.tin_directory
+  ADD COLUMN IF NOT EXISTS default_supporting_docs text NOT NULL DEFAULT '';
 
 -- ----------------------------------------------------------------------------
 -- 5. LARGE .XLSX FILE VAULT METADATA (Direct-to-Storage Metadata Index)
@@ -435,6 +445,16 @@ CREATE POLICY "Clients update own xlsx_files"
   USING (client_directory_id = public.current_user_client_id())
   WITH CHECK (client_directory_id = public.current_user_client_id());
 
+DROP POLICY IF EXISTS "Clients delete own auto xlsx_files" ON public.xlsx_files;
+CREATE POLICY "Clients delete own auto xlsx_files"
+  ON public.xlsx_files
+  FOR DELETE
+  TO authenticated
+  USING (
+    client_directory_id = public.current_user_client_id()
+    AND storage_path LIKE '%/auto\_%' ESCAPE '\'
+  );
+
 -- ----------------------------------------------------------------------------
 -- 9. SUPABASE STORAGE BUCKET (`ledger-vault`) & STORAGE OBJECT RLS POLICIES
 -- Direct browser-to-storage multi-GB .xlsx uploads bypassing Vercel 4.5MB cap.
@@ -507,3 +527,60 @@ CREATE POLICY "Clients update own vault objects"
     AND name !~ '\.\.'
     AND (storage.foldername(name))[1] = public.current_user_client_id()::text
   );
+
+DROP POLICY IF EXISTS "Clients delete own auto vault objects" ON storage.objects;
+CREATE POLICY "Clients delete own auto vault objects"
+  ON storage.objects
+  FOR DELETE
+  TO authenticated
+  USING (
+    bucket_id = 'ledger-vault'
+    AND public.current_user_client_id() IS NOT NULL
+    AND name !~ '\.\.'
+    AND (storage.foldername(name))[1] = public.current_user_client_id()::text
+    AND name LIKE '%/auto\_%' ESCAPE '\'
+  );
+
+-- ----------------------------------------------------------------------------
+-- 10. ENABLE SUPABASE REALTIME REPLICATION
+-- Streams INSERT / UPDATE / DELETE changes across every open browser/device.
+-- ----------------------------------------------------------------------------
+ALTER TABLE public.client_directories REPLICA IDENTITY FULL;
+ALTER TABLE public.ledger_entries REPLICA IDENTITY FULL;
+ALTER TABLE public.tin_directory REPLICA IDENTITY FULL;
+ALTER TABLE public.xlsx_files REPLICA IDENTITY FULL;
+ALTER TABLE public.user_profiles REPLICA IDENTITY FULL;
+
+DO $$
+DECLARE
+  tbl text;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY[
+    'client_directories',
+    'ledger_entries',
+    'tin_directory',
+    'xlsx_files',
+    'user_profiles'
+  ]
+  LOOP
+    IF NOT EXISTS (
+      SELECT 1
+      FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime'
+        AND schemaname = 'public'
+        AND tablename = tbl
+    ) THEN
+      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+    END IF;
+  END LOOP;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 11. FIRST ADMIN BOOTSTRAP (Run once after creating your admin user in Auth)
+-- ----------------------------------------------------------------------------
+-- 1. Create your admin user in Supabase Dashboard -> Authentication -> Users
+-- 2. Promote that user to Admin (replace with your admin email):
+-- UPDATE public.user_profiles
+--   SET role = 'admin', full_name = 'NPB CPA Administrator'
+--   WHERE email = 'staff.npbservices@gmail.com';

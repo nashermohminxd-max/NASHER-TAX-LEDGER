@@ -62,11 +62,20 @@ export const MonthCoverBar: React.FC<MonthCoverBarProps> = ({
   }, [monthCover]);
 
   const activeQuarterDef = QUARTERS.find((q) => q.q === selectedQuarter) ?? QUARTERS[0];
+  const yearOptions = useMemo(() => {
+    const filtered = availableYears.filter(
+      (y) => /^\d{4}$/.test(y) && Number(y) >= 2026 && y !== '2045' && y !== '5556'
+    );
+    return filtered.length > 0 ? filtered : ['2026'];
+  }, [availableYears]);
+  const selectedYearValue = yearOptions.includes(yearCover)
+    ? yearCover
+    : yearOptions[0];
 
   const handleConfirmAddYear = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newYearInput.replace(/\D/g, '').slice(0, 4);
-    if (!/^\d{4}$/.test(cleaned)) return;
+    if (!/^\d{4}$/.test(cleaned) || Number(cleaned) < 2026) return;
     onAddYear?.(cleaned);
     onChangeYearCover(cleaned);
     setNewYearInput('');
@@ -142,7 +151,7 @@ export const MonthCoverBar: React.FC<MonthCoverBarProps> = ({
             </div>
 
             <select
-              value={yearCover}
+              value={selectedYearValue}
               onChange={(e) => {
                 if (e.target.value === '__ADD_YEAR__') {
                   setAddingYear(true);
@@ -153,12 +162,11 @@ export const MonthCoverBar: React.FC<MonthCoverBarProps> = ({
               aria-label="Select filing year"
               className="h-9 sm:h-8 rounded-xl border border-slate-300/80 bg-white/90 px-2.5 text-xs font-semibold leading-normal tabular-nums-mono text-slate-800 focus:border-[#0B4DA2] focus:outline-none cursor-pointer"
             >
-              {availableYears.map((y) => (
+              {yearOptions.map((y) => (
                 <option key={y} value={y}>
                   {y}
                 </option>
               ))}
-              <option value="ALL">All Years</option>
               {onAddYear && <option value="__ADD_YEAR__">+ Add Year...</option>}
             </select>
 
@@ -193,13 +201,13 @@ export const MonthCoverBar: React.FC<MonthCoverBarProps> = ({
                     autoFocus
                     value={newYearInput}
                     onChange={(e) => setNewYearInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    placeholder="2031"
+                    placeholder="2027"
                     aria-label="New filing year"
                     className="h-9 sm:h-8 w-16 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold leading-normal tabular-nums-mono text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
                   />
                   <button
                     type="submit"
-                    disabled={!/^\d{4}$/.test(newYearInput)}
+                    disabled={!/^\d{4}$/.test(newYearInput) || Number(newYearInput) < 2026}
                     className="inline-flex h-9 sm:h-8 items-center justify-center rounded-lg bg-[#0B4DA2] px-2.5 text-xs font-semibold leading-normal text-white hover:bg-[#093D82] disabled:opacity-40 cursor-pointer"
                   >
                     Add
