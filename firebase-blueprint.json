@@ -561,6 +561,66 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "VaultFileChunk": {
+      "title": "VaultFileChunk",
+      "description": "Base64-encoded binary chunk of a synced .xlsx workbook stored under its vault file document.",
+      "type": "object",
+      "properties": {
+        "clientDirectoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assignedEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "totalChunks": {
+          "type": "integer"
+        },
+        "contentType": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "dataBase64": {
+          "type": "string",
+          "maxLength": 600000
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "clientDirectoryId",
+        "fileId",
+        "assignedEmail",
+        "chunkIndex",
+        "totalChunks",
+        "contentType",
+        "dataBase64",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -591,6 +651,10 @@
     "/clientDirectories/{clientId}/vaultFiles/{fileId}": {
       "schema": { "$ref": "#/entities/VaultFile" },
       "description": "Consolidated .xlsx workbook metadata scoped to a client directory."
+    },
+    "/clientDirectories/{clientId}/vaultFiles/{fileId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/VaultFileChunk" },
+      "description": "Binary .xlsx file chunks enabling cross-device download of vault workbooks."
     }
   }
 }

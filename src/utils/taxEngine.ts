@@ -706,11 +706,18 @@ export function computeLedgerTotals(rows: LedgerRow[], mode: LedgerMode = 'SALES
   let flaggedCount = 0;
 
   for (const row of rows) {
-    nonVatExempt += row.nonVatExempt ?? 0;
-    grossOfVat += row.grossOfVat ?? 0;
-    netOfVat += row.netOfVat ?? 0;
-    vat += row.vat ?? 0;
-    total += row.total ?? 0;
+    const rowNonVat = row.nonVatExempt ?? 0;
+    const rowGross = row.grossOfVat ?? 0;
+    const rowNet = row.netOfVat ?? (rowGross > 0 ? round2(rowGross / 1.12) : 0);
+    const rowVat = row.vat ?? (rowGross > 0 ? round2(rowGross - rowNet) : 0);
+    const derivedTotal = round2(rowNonVat + (rowGross > 0 ? rowGross : rowNet + rowVat));
+    const rowTotal = row.total ?? (derivedTotal > 0 ? derivedTotal : 0);
+
+    nonVatExempt += rowNonVat;
+    grossOfVat += rowGross;
+    netOfVat += rowNet;
+    vat += rowVat;
+    total += rowTotal;
     wtGoods1 += row.wtGoods1 ?? 0;
     wtServices2 += row.wtServices2 ?? 0;
     wtRental5 += row.wtRental5 ?? 0;

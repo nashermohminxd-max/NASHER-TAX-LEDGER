@@ -16,11 +16,11 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
   if (status === 'syncing') {
     return (
       <span
-        title="Syncing changes with database..."
-        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC]/90 px-2.5 sm:px-3 text-xs font-medium text-[#0B4DA2] whitespace-nowrap shrink-0"
+        title="Syncing changes with cloud database..."
+        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC]/90 px-2.5 sm:px-3 text-[11px] sm:text-xs font-medium text-[#0B4DA2] whitespace-nowrap shrink-0"
       >
         <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" />
-        <span className="hidden sm:inline">Syncing...</span>
+        <span>Syncing...</span>
       </span>
     );
   }
@@ -29,7 +29,7 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
     const content = (
       <>
         <AlertCircle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
-        <span className="hidden sm:inline">Sync error</span>
+        <span>Sync Error</span>
       </>
     );
 
@@ -38,8 +38,8 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
         <button
           type="button"
           onClick={onRetry}
-          title={errorMessage || 'Sync failed — click to retry'}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/90 px-2.5 sm:px-3 text-xs font-medium text-rose-700 hover:bg-rose-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          title={errorMessage || 'Sync failed — tap to retry'}
+          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/90 px-2.5 sm:px-3 text-[11px] sm:text-xs font-medium text-rose-700 hover:bg-rose-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           {content}
         </button>
@@ -49,7 +49,7 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
     return (
       <span
         title={errorMessage || 'Sync error'}
-        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/90 px-2.5 sm:px-3 text-xs font-medium text-rose-700 whitespace-nowrap shrink-0"
+        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/90 px-2.5 sm:px-3 text-[11px] sm:text-xs font-medium text-rose-700 whitespace-nowrap shrink-0"
       >
         {content}
       </span>
@@ -59,22 +59,22 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
   if (status === 'local') {
     return (
       <span
-        title="Running in local browser storage mode (connect Supabase env vars for multi-device sync)"
-        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-2.5 sm:px-3 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0"
+        title="Local device storage only — sign in with Google Cloud Sync to sync across phone and computer"
+        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-amber-200/90 bg-amber-50/90 px-2.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-amber-800 whitespace-nowrap shrink-0"
       >
         <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
-        <span className="hidden sm:inline">Local</span>
+        <span>Local Only</span>
       </span>
     );
   }
 
   return (
     <span
-      title="Real-time cloud sync active"
-      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-200/90 bg-emerald-50/75 px-2.5 sm:px-3 text-xs font-medium text-emerald-800 whitespace-nowrap shrink-0"
+      title="Real-time cloud sync active across devices"
+      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-200/90 bg-emerald-50/75 px-2.5 sm:px-3 text-[11px] sm:text-xs font-medium text-emerald-800 whitespace-nowrap shrink-0"
     >
       <Cloud className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-      <span className="hidden sm:inline">Synced</span>
+      <span>Synced</span>
     </span>
   );
 };

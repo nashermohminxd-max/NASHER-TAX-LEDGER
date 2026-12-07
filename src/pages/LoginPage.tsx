@@ -2,17 +2,19 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
+  Cloud,
   Eye,
   EyeOff,
   Loader2,
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
+import { isFirebaseConfigured } from '@/lib/firebase';
 import npbLogo from '@/assets/npb-logo.png';
 
 const REMEMBER_EMAIL_KEY = 'npb_tax_ledger_remember_email_v1';
 
 export const LoginPage: React.FC = () => {
-  const { signIn } = useAuth();
+  const { signIn, signInWithGoogle, isSupabaseMode } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState<string>(() => {
@@ -32,6 +34,7 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -43,6 +46,23 @@ export const LoginPage: React.FC = () => {
       }
     }
   }, [rememberMe]);
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setGoogleSubmitting(true);
+    try {
+      const profile = await signInWithGoogle();
+      if (profile.role === 'admin') {
+        navigate('/admin', { replace: true });
+      } else {
+        navigate('/client', { replace: true });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google Cloud Sync sign-in failed.');
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,8 +121,8 @@ export const LoginPage: React.FC = () => {
       </div>
 
       {/* Centered Frosted Glass Login Card */}
-      <main className="relative z-10 w-full max-w-[432px]">
-        <div className="rounded-[28px] border-2 border-white/95 bg-gradient-to-b from-white/72 via-white/78 to-white/88 px-6 py-8 sm:px-9 sm:py-9 shadow-[0_24px_60px_-15px_rgba(15,35,66,0.22)] backdrop-blur-2xl">
+      <main className="relative z-10 w-full max-w-[440px]">
+        <div className="rounded-[28px] border-2 border-white/95 bg-gradient-to-b from-white/75 via-white/82 to-white/90 px-6 py-7 sm:px-9 sm:py-8 shadow-[0_24px_60px_-15px_rgba(15,35,66,0.22)] backdrop-blur-2xl">
           {/* Circular Firm Logo Emblem */}
           <div className="relative mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-full border border-white bg-white shadow-sm">
             <img
@@ -117,30 +137,83 @@ export const LoginPage: React.FC = () => {
               Welcome back
             </h1>
             <p className="mt-1 text-xs font-medium leading-normal text-slate-600">
-              Please enter your details to sign in.
+              Sign in to access your NPB Tax Ledger across phone &amp; computer.
             </p>
-            <p className="mt-2 text-[11px] font-semibold leading-normal text-[#0B4DA2]">
-              Noverben P. Bachiller, CPA · Tax & Accounting Services
+            <p className="mt-1.5 text-[11px] font-semibold leading-normal text-[#0B4DA2]">
+              Noverben P. Bachiller, CPA · Tax &amp; Accounting Services
             </p>
-          </div>
-
-          <div className="my-5 flex items-center gap-3">
-            <div className="h-px flex-1 bg-slate-300/80" />
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              NPB Portal
-            </span>
-            <div className="h-px flex-1 bg-slate-300/80" />
           </div>
 
           {error && (
-            <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+            <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3.5 py-2.5 text-xs font-medium text-rose-800">
               <AlertCircle className="h-4 w-4 text-rose-600 mt-0.5 shrink-0" />
               <span>{error}</span>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          {isFirebaseConfigured && (
+            <div className="mt-5 space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignIn()}
+                disabled={googleSubmitting || submitting}
+                className="flex h-11 w-full items-center justify-center gap-2.5 rounded-xl border border-[#BBD6F2] bg-white px-4 text-sm font-semibold text-slate-900 shadow-sm transition-all hover:border-[#0B4DA2] hover:bg-[#F5F9FF] disabled:opacity-60 cursor-pointer"
+              >
+                {googleSubmitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#0B4DA2]" />
+                ) : (
+                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                )}
+                <span>
+                  {googleSubmitting
+                    ? 'Connecting Cloud Sync...'
+                    : 'Continue with Google (Cloud Sync)'}
+                </span>
+              </button>
+              <div className="flex items-start gap-1.5 rounded-xl bg-[#EBF3FC]/85 border border-[#C7DDF6] px-3 py-2 text-[11px] leading-snug text-[#0B4DA2]">
+                <Cloud className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span>
+                  Sign in with <strong>staff.npbservices@gmail.com</strong> (Admin) or your linked
+                  client Gmail on both desktop &amp; phone to sync all ledgers and .xlsx files.
+                </span>
+              </div>
+            </div>
+          )}
 
+          <div className="my-4 flex items-center gap-3">
+            <div className="h-px flex-1 bg-slate-300/80" />
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              {isSupabaseMode ? 'Or Password Sign-In' : 'Or Local Device Login'}
+            </span>
+            <div className="h-px flex-1 bg-slate-300/80" />
+          </div>
+
+          {!isSupabaseMode && (
+            <div className="mb-3 rounded-xl border border-amber-200/90 bg-amber-50/85 px-3 py-2 text-[11px] leading-snug text-amber-900">
+              <strong>Local device only:</strong> Username/password saves only inside this browser
+              and will <strong>not</strong> sync to your phone. Use{' '}
+              <strong>Continue with Google</strong> above for live cross-device sync.
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
               <label className="block text-xs font-semibold leading-normal text-slate-800">
                 Username
@@ -196,7 +269,7 @@ export const LoginPage: React.FC = () => {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || googleSubmitting}
               className="mt-1 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}

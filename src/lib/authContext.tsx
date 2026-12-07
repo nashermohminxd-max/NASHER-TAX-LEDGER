@@ -245,14 +245,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithGoogle = useCallback(async (): Promise<UserProfile> => {
     if (!isFirebaseConfigured) {
-      throw new Error('Firebase Cloud Sync is not configured.');
+      throw new Error('Cloud Sync is not configured.');
     }
-    const cred = await signInWithPopup(firebaseAuth, googleProvider);
-    if (!cred.user.emailVerified) {
-      await firebaseSignOut(firebaseAuth);
-      throw new Error('Your Google account email must be verified for Cloud Sync.');
+    try {
+      const cred = await signInWithPopup(firebaseAuth, googleProvider);
+      if (!cred.user.emailVerified) {
+        await firebaseSignOut(firebaseAuth);
+        throw new Error('Your Google account email must be verified for Cloud Sync.');
+      }
+      return hydrateFromFirebase(cred.user);
+    } catch (err: unknown) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'auth/popup-blocked') {
+        throw new Error(
+          'Sign-in popup was blocked by your browser. Please allow popups for this site and tap Continue with Google again.'
+        );
+      }
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        throw new Error('Google sign-in was cancelled before completion.');
+      }
+      if (code === 'auth/unauthorized-domain') {
+        throw new Error(
+          'This domain is not yet authorized for Google sign-in in the Cloud project settings.'
+        );
+      }
+      if (err instanceof Error) {
+        throw err;
+      }
+      throw new Error('Unable to sign in with Google.');
     }
-    return hydrateFromFirebase(cred.user);
   }, [hydrateFromFirebase]);
 
   const signIn = useCallback(

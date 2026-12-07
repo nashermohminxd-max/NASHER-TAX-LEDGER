@@ -288,6 +288,31 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidVaultFileChunk(data, clientId, fileId) {
+      return data.keys().hasAll([
+          'clientDirectoryId', 'fileId', 'assignedEmail', 'chunkIndex', 'totalChunks',
+          'contentType', 'dataBase64', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientDirectoryId', 'fileId', 'assignedEmail', 'chunkIndex', 'totalChunks',
+          'contentType', 'dataBase64', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.clientDirectoryId == clientId
+        && data.fileId == fileId
+        && isStr(data.assignedEmail, 160)
+        && data.chunkIndex is int
+        && data.chunkIndex >= 0
+        && data.chunkIndex < 200
+        && data.totalChunks is int
+        && data.totalChunks >= 1
+        && data.totalChunks <= 200
+        && isReqStr(data.contentType, 1, 128)
+        && isReqStr(data.dataBase64, 1, 600000)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     function parentDirectory(clientId) {
       return get(/databases/$(database)/documents/clientDirectories/$(clientId));
     }
@@ -589,6 +614,58 @@ service cloud.firestore {
             isAdmin()
             || (isDirectoryClientOwner(clientId) && existing().storagePath.matches('.*/auto_.*'))
           );
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(clientId)
+            && isValidId(fileId)
+            && isValidId(chunkId)
+            && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId && existing().fileId == fileId));
+          allow list: if isValidId(clientId)
+            && isValidId(fileId)
+            && (isBootstrappedAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId && existing().fileId == fileId));
+          allow create: if isValidId(clientId)
+            && isValidId(fileId)
+            && isValidId(chunkId)
+            && isVerifiedUser()
+            && isValidVaultFileChunk(incoming(), clientId, fileId)
+            && incoming().createdBy == request.auth.uid
+            && incoming().createdAt == request.time
+            && (
+              isAdmin()
+              || (
+                isDirectoryClientOwner(clientId)
+                && incoming().assignedEmail == parentDirectory(clientId).data.assignedEmail
+              )
+            );
+          allow update: if isValidId(clientId)
+            && isValidId(fileId)
+            && isValidId(chunkId)
+            && isVerifiedUser()
+            && isValidVaultFileChunk(incoming(), clientId, fileId)
+            && incoming().clientDirectoryId == existing().clientDirectoryId
+            && incoming().fileId == existing().fileId
+            && incoming().createdBy == existing().createdBy
+            && incoming().createdAt == existing().createdAt
+            && (
+              (
+                isAdmin()
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'assignedEmail', 'chunkIndex', 'totalChunks', 'contentType', 'dataBase64', 'updatedAt'
+                ])
+              )
+              || (
+                isDirectoryClientOwner(clientId)
+                && incoming().assignedEmail == existing().assignedEmail
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'chunkIndex', 'totalChunks', 'contentType', 'dataBase64', 'updatedAt'
+                ])
+              )
+            );
+          allow delete: if isValidId(clientId)
+            && isValidId(fileId)
+            && isValidId(chunkId)
+            && (isAdmin() || (isDirectoryClientOwner(clientId) && existing().assignedEmail == callerEmail()));
+        }
       }
     }
   }

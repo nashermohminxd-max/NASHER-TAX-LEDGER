@@ -19,6 +19,7 @@ import {
 } from 'firebase/firestore';
 import { upgradePurchasesRows, upgradeSalesRows, upgradeTinRecords } from '@/data/seedData';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { readLocalVaultBlob } from '@/lib/vaultService';
 import { stripControlChars } from '@/lib/validation';
 import type {
   ClientDirectory,
@@ -478,6 +479,239 @@ export async function fetchFirebaseUserProfileById(userId: string): Promise<User
   }
 }
 
+export interface PendingLocalPreviewSummary {
+  clientCount: number;
+  entryCount: number;
+  vaultFileCount: number;
+  clientIds: string[];
+}
+
+async function migrateLocalClientRecordsToCloud(
+  c: ClientProfile,
+  adminUid: string,
+  metaMap: Record<string, { tradeName?: string; taxClassification?: TaxClassification; storageQuotaBytes?: number }>,
+  localVaultFiles: VaultXlsxFile[]
+): Promise<boolean> {
+  const clientId = sanitizeDocId(c.id, 'client');
+  const meta = metaMap[c.id] ?? {};
+  const ws = loadClientWorkspace(c.id);
+  const localExpenses = upgradePurchasesRows(
+    safeLoadJson<LedgerRow[]>(`nasher_portal_expenses_v1_${c.id}`, [])
+  );
+  const customYears = safeLoadJson<string[]>(`${c.id}_custom_years_v1`, [])
+    .filter((y) => y !== '2045' && y !== '5556')
+    .slice(0, 30);
+
+  const normalizedYearCover =
+    /^\d{4}$/.test(ws.yearCover) &&
+    Number(ws.yearCover) >= 2026 &&
+    ws.yearCover !== '2045' &&
+    ws.yearCover !== '5556'
+      ? ws.yearCover
+      : DEFAULT_YEAR_COVER;
+
+  const dirPayload = {
+    slug: sanitizeDocId(c.slug || slugifyClientName(c.name), 'client').slice(0, 80),
+    companyName: clampStr(c.name || 'CLIENT', 200) || 'CLIENT',
+    tradeName: clampStr(meta.tradeName ?? '', 200),
+    tin: clampStr(c.tin ?? '', 32),
+    rdoCode: clampStr(c.rdo ?? '', 24),
+    taxClassification: meta.taxClassification === 'NON_VAT' ? 'NON_VAT' : 'VAT',
+    storageQuotaBytes: Math.max(0, Math.round(Number(meta.storageQuotaBytes ?? DEFAULT_QUOTA_BYTES))),
+    assignedEmail: '',
+    accountTitles: (ws.accountTitles.length ? ws.accountTitles : DEFAULT_ACCOUNT_TITLES)
+      .slice(0, 200)
+      .map((t) => clampStr(t, 150))
+      .filter(Boolean),
+    monthCover: clampStr(ws.monthCover || DEFAULT_MONTH_COVER, 24),
+    yearCover: clampStr(normalizedYearCover, 16),
+    customYears: customYears.map((y) => clampStr(y, 16)).filter(Boolean),
+    createdBy: adminUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'clientDirectories', clientId), dirPayload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `clientDirectories/${clientId}`);
+  }
+
+  const allRows: Array<{ kind: LedgerEntryKind; row: LedgerRow }> = [
+    ...upgradeSalesRows(ws.salesRows).map((r) => ({ kind: 'SALES' as const, row: r })),
+    ...upgradePurchasesRows(ws.purchasesRows).map((r) => ({ kind: 'EXPENSE' as const, row: r })),
+    ...localExpenses.map((r) => ({ kind: 'EXPENSE' as const, row: r })),
+  ];
+
+  // Deduplicate rows by id if both purchasesRows and localExpenses held identical ids
+  const seenRowIds = new Set<string>();
+  const dedupedRows = allRows.filter((item) => {
+    const id = sanitizeDocId(item.row.id, 'row');
+    if (seenRowIds.has(id)) return false;
+    seenRowIds.add(id);
+    return true;
+  });
+
+  // Write rows in batches of 400
+  for (let i = 0; i < dedupedRows.length; i += 400) {
+    const chunk = dedupedRows.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const entryId = sanitizeDocId(item.row.id, 'row');
+      const ref = doc(db, 'clientDirectories', clientId, 'ledgerEntries', entryId);
+      batch.set(
+        ref,
+        buildLedgerEntryCreatePayload(item.row, clientId, '', item.kind, adminUid, true)
+      );
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `clientDirectories/${clientId}/ledgerEntries`);
+    }
+  }
+
+  const tins = upgradeTinRecords(ws.tinDirectory);
+  for (let i = 0; i < tins.length; i += 400) {
+    const chunk = tins.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const t of chunk) {
+      const digits = normalizeTinDigits(t.digits || t.tin);
+      if (!digits) continue;
+      const tinRef = doc(db, 'clientDirectories', clientId, 'tinDirectory', sanitizeDocId(digits, 'tin'));
+      batch.set(tinRef, {
+        clientDirectoryId: clientId,
+        assignedEmail: '',
+        tin: clampStr(t.tin, 32),
+        digits: clampStr(digits, 24),
+        payor: clampStr(t.payor, 250),
+        branchTradeName: clampStr(t.branchTradeName ?? '', 200),
+        address: clampStr(t.address ?? '', 300),
+        address2: clampStr(t.address2 ?? '', 300),
+        defaultPrivateOrGovt: t.defaultPrivateOrGovt === 'GOVT' ? 'GOVT' : 'PRIVATE',
+        defaultCategory: safeCategory(t.defaultCategory),
+        defaultTaxStatus: t.defaultTaxStatus === 'NON_VAT' ? 'NON_VAT' : 'VATABLE',
+        defaultPayeeClassification: safePayeeClass(t.defaultPayeeClassification),
+        defaultAccountTitle: clampStr(t.defaultAccountTitle ?? '', 150),
+        defaultWithholdingAgent: t.defaultWithholdingAgent === 'NO' ? 'NO' : 'YES',
+        createdBy: adminUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `clientDirectories/${clientId}/tinDirectory`);
+    }
+  }
+
+  const matchingVault = localVaultFiles.filter((f) => f.clientDirectoryId === c.id);
+  for (const vf of matchingVault) {
+    const vfId = sanitizeDocId(vf.id, 'vault');
+    try {
+      await setDoc(doc(db, 'clientDirectories', clientId, 'vaultFiles', vfId), {
+        clientDirectoryId: clientId,
+        assignedEmail: '',
+        fileName: clampStr((vf.fileName || '').replace(/\.\./g, ''), 255) || 'workbook.xlsx',
+        storagePath: clampStr((vf.storagePath || '').replace(/\.\./g, '').replace(/^\/+/, ''), 512) || `${clientId}/workbook.xlsx`,
+        bucketName: 'ledger-vault',
+        sizeBytes: Math.max(0, Math.round(Number(vf.sizeBytes || 0))),
+        taxYear: clampStr(vf.taxYear, 16),
+        taxPeriod: clampStr(vf.taxPeriod, 64),
+        entryScope: safeVaultScope(vf.entryScope),
+        sheetName: clampStr(vf.sheetName ?? '', 128),
+        previewHeaders: (vf.previewHeaders ?? []).slice(0, 100).map((h) => clampStr(h, 200)),
+        previewRowMaps: (vf.previewRows ?? []).slice(0, 25).map((r) => ({
+          cells: (Array.isArray(r) ? r : []).slice(0, 100).map((cell) => clampStr(cell, 500)),
+        })),
+        uploadedBy: clampStr(adminUid, 128) || 'admin',
+        uploadedByEmail: clampStr(vf.uploadedByEmail ?? '', 160),
+        notes: clampStr(vf.notes ?? '', 500),
+        createdBy: adminUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      const localBlob = await readLocalVaultBlob(vf.storagePath);
+      if (localBlob && localBlob.size > 0) {
+        await uploadVaultFileChunksCloud({
+          clientId,
+          fileId: vfId,
+          assignedEmail: '',
+          actorUid: adminUid,
+          fileOrBlob: localBlob,
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `clientDirectories/${clientId}/vaultFiles/${vfId}`);
+    }
+  }
+
+  return true;
+}
+
+function getUnsyncedLocalClients(cloudDirs: Pick<ClientDirectory, 'id' | 'companyName' | 'tin'>[]): ClientProfile[] {
+  const rawLocalClients = safeLoadJson<ClientProfile[]>(REGISTRY_KEYS.CLIENTS, []);
+  const localClients = Array.isArray(rawLocalClients)
+    ? rawLocalClients.filter((c) => !isLegacySampleClient(c))
+    : [];
+  const cloudIdSet = new Set(cloudDirs.map((d) => sanitizeDocId(d.id, 'client')));
+  const cloudNameTinSet = new Set(
+    cloudDirs.map((d) => `${d.companyName.trim().toUpperCase()}::${normalizeTinDigits(d.tin)}`)
+  );
+  return localClients.filter((c) => {
+    const cleanId = sanitizeDocId(c.id, 'client');
+    const nameTin = `${(c.name || '').trim().toUpperCase()}::${normalizeTinDigits(c.tin ?? '')}`;
+    return !cloudIdSet.has(cleanId) && !cloudNameTinSet.has(nameTin);
+  });
+}
+
+export function getPendingLocalPreviewSummary(
+  cloudDirs: Pick<ClientDirectory, 'id' | 'companyName' | 'tin'>[]
+): PendingLocalPreviewSummary {
+  const pendingClients = getUnsyncedLocalClients(cloudDirs);
+  if (pendingClients.length === 0) {
+    return { clientCount: 0, entryCount: 0, vaultFileCount: 0, clientIds: [] };
+  }
+  const localVaultFiles = safeLoadJson<VaultXlsxFile[]>('nasher_portal_vault_files_v1', []).filter(
+    (vf) => vf.id !== 'vault-demo-2026-q1'
+  );
+  let entryCount = 0;
+  let vaultFileCount = 0;
+  for (const c of pendingClients) {
+    const ws = loadClientWorkspace(c.id);
+    const localExpenses = safeLoadJson<LedgerRow[]>(`nasher_portal_expenses_v1_${c.id}`, []);
+    entryCount += ws.salesRows.length + ws.purchasesRows.length + localExpenses.length;
+    vaultFileCount += localVaultFiles.filter((vf) => vf.clientDirectoryId === c.id).length;
+  }
+  return {
+    clientCount: pendingClients.length,
+    entryCount,
+    vaultFileCount,
+    clientIds: pendingClients.map((c) => c.id),
+  };
+}
+
+export async function syncLocalPreviewClientsToCloud(
+  adminUid: string,
+  cloudDirs: Pick<ClientDirectory, 'id' | 'companyName' | 'tin'>[]
+): Promise<number> {
+  const pendingClients = getUnsyncedLocalClients(cloudDirs);
+  if (pendingClients.length === 0) return 0;
+  const metaMap = safeLoadJson<
+    Record<string, { tradeName?: string; taxClassification?: TaxClassification; storageQuotaBytes?: number }>
+  >('nasher_portal_dir_meta_v1', {});
+  const localVaultFiles = safeLoadJson<VaultXlsxFile[]>('nasher_portal_vault_files_v1', []).filter(
+    (vf) => vf.id !== 'vault-demo-2026-q1'
+  );
+  let migratedCount = 0;
+  for (const c of pendingClients) {
+    const ok = await migrateLocalClientRecordsToCloud(c, adminUid, metaMap, localVaultFiles);
+    if (ok) migratedCount++;
+  }
+  return migratedCount;
+}
+
 export async function migrateLocalPreviewDataToCloudIfEmpty(adminUid: string): Promise<number> {
   const dirsPath = 'clientDirectories';
   let existingDirsSnap;
@@ -488,151 +722,7 @@ export async function migrateLocalPreviewDataToCloudIfEmpty(adminUid: string): P
   }
   if (!existingDirsSnap.empty) return 0;
 
-  const rawLocalClients = safeLoadJson<ClientProfile[]>(REGISTRY_KEYS.CLIENTS, []);
-  const localClients = Array.isArray(rawLocalClients)
-    ? rawLocalClients.filter((c) => !isLegacySampleClient(c))
-    : [];
-  if (localClients.length === 0) return 0;
-
-  const metaMap = safeLoadJson<
-    Record<string, { tradeName?: string; taxClassification?: TaxClassification; storageQuotaBytes?: number }>
-  >('nasher_portal_dir_meta_v1', {});
-  const localVaultFiles = safeLoadJson<VaultXlsxFile[]>('nasher_portal_vault_files_v1', []).filter(
-    (vf) => vf.id !== 'vault-demo-2026-q1'
-  );
-
-  let migratedCount = 0;
-
-  for (const c of localClients) {
-    const clientId = sanitizeDocId(c.id, 'client');
-    const meta = metaMap[c.id] ?? {};
-    const ws = loadClientWorkspace(c.id);
-    const localExpenses = upgradePurchasesRows(
-      safeLoadJson<LedgerRow[]>(`nasher_portal_expenses_v1_${c.id}`, [])
-    );
-    const customYears = safeLoadJson<string[]>(`${c.id}_custom_years_v1`, []).slice(0, 30);
-
-    const dirPayload = {
-      slug: sanitizeDocId(c.slug || slugifyClientName(c.name), 'client').slice(0, 80),
-      companyName: clampStr(c.name || 'CLIENT', 200) || 'CLIENT',
-      tradeName: clampStr(meta.tradeName ?? '', 200),
-      tin: clampStr(c.tin ?? '', 32),
-      rdoCode: clampStr(c.rdo ?? '', 24),
-      taxClassification: meta.taxClassification === 'NON_VAT' ? 'NON_VAT' : 'VAT',
-      storageQuotaBytes: Math.max(0, Math.round(Number(meta.storageQuotaBytes ?? DEFAULT_QUOTA_BYTES))),
-      assignedEmail: '',
-      accountTitles: (ws.accountTitles.length ? ws.accountTitles : DEFAULT_ACCOUNT_TITLES)
-        .slice(0, 200)
-        .map((t) => clampStr(t, 150))
-        .filter(Boolean),
-      monthCover: clampStr(ws.monthCover || DEFAULT_MONTH_COVER, 24),
-      yearCover: clampStr(ws.yearCover || DEFAULT_YEAR_COVER, 16),
-      customYears: customYears.map((y) => clampStr(y, 16)).filter(Boolean),
-      createdBy: adminUid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    try {
-      await setDoc(doc(db, 'clientDirectories', clientId), dirPayload);
-      migratedCount++;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `clientDirectories/${clientId}`);
-    }
-
-    const allRows: Array<{ kind: LedgerEntryKind; row: LedgerRow }> = [
-      ...upgradeSalesRows(ws.salesRows).map((r) => ({ kind: 'SALES' as const, row: r })),
-      ...upgradePurchasesRows(ws.purchasesRows).map((r) => ({ kind: 'PURCHASES' as const, row: r })),
-      ...localExpenses.map((r) => ({ kind: 'EXPENSE' as const, row: r })),
-    ];
-
-    // Write rows in batches of 400
-    for (let i = 0; i < allRows.length; i += 400) {
-      const chunk = allRows.slice(i, i + 400);
-      const batch = writeBatch(db);
-      for (const item of chunk) {
-        const entryId = sanitizeDocId(item.row.id, 'row');
-        const ref = doc(db, 'clientDirectories', clientId, 'ledgerEntries', entryId);
-        batch.set(
-          ref,
-          buildLedgerEntryCreatePayload(item.row, clientId, '', item.kind, adminUid, true)
-        );
-      }
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `clientDirectories/${clientId}/ledgerEntries`);
-      }
-    }
-
-    const tins = upgradeTinRecords(ws.tinDirectory);
-    for (let i = 0; i < tins.length; i += 400) {
-      const chunk = tins.slice(i, i + 400);
-      const batch = writeBatch(db);
-      for (const t of chunk) {
-        const digits = normalizeTinDigits(t.digits || t.tin);
-        if (!digits) continue;
-        const tinRef = doc(db, 'clientDirectories', clientId, 'tinDirectory', sanitizeDocId(digits, 'tin'));
-        batch.set(tinRef, {
-          clientDirectoryId: clientId,
-          assignedEmail: '',
-          tin: clampStr(t.tin, 32),
-          digits: clampStr(digits, 24),
-          payor: clampStr(t.payor, 250),
-          branchTradeName: clampStr(t.branchTradeName ?? '', 200),
-          address: clampStr(t.address ?? '', 300),
-          address2: clampStr(t.address2 ?? '', 300),
-          defaultPrivateOrGovt: t.defaultPrivateOrGovt === 'GOVT' ? 'GOVT' : 'PRIVATE',
-          defaultCategory: safeCategory(t.defaultCategory),
-          defaultTaxStatus: t.defaultTaxStatus === 'NON_VAT' ? 'NON_VAT' : 'VATABLE',
-          defaultPayeeClassification: safePayeeClass(t.defaultPayeeClassification),
-          defaultAccountTitle: clampStr(t.defaultAccountTitle ?? '', 150),
-          defaultWithholdingAgent: t.defaultWithholdingAgent === 'NO' ? 'NO' : 'YES',
-          createdBy: adminUid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `clientDirectories/${clientId}/tinDirectory`);
-      }
-    }
-
-    const matchingVault = localVaultFiles.filter((f) => f.clientDirectoryId === c.id);
-    for (const vf of matchingVault) {
-      const vfId = sanitizeDocId(vf.id, 'vault');
-      try {
-        await setDoc(doc(db, 'clientDirectories', clientId, 'vaultFiles', vfId), {
-          clientDirectoryId: clientId,
-          assignedEmail: '',
-          fileName: clampStr((vf.fileName || '').replace(/\.\./g, ''), 255) || 'workbook.xlsx',
-          storagePath: clampStr((vf.storagePath || '').replace(/\.\./g, '').replace(/^\/+/, ''), 512) || `${clientId}/workbook.xlsx`,
-          bucketName: 'ledger-vault',
-          sizeBytes: Math.max(0, Math.round(Number(vf.sizeBytes || 0))),
-          taxYear: clampStr(vf.taxYear, 16),
-          taxPeriod: clampStr(vf.taxPeriod, 64),
-          entryScope: safeVaultScope(vf.entryScope),
-          sheetName: clampStr(vf.sheetName ?? '', 128),
-          previewHeaders: (vf.previewHeaders ?? []).slice(0, 100).map((h) => clampStr(h, 200)),
-          previewRowMaps: (vf.previewRows ?? []).slice(0, 25).map((r) => ({
-            cells: (Array.isArray(r) ? r : []).slice(0, 100).map((cell) => clampStr(cell, 500)),
-          })),
-          uploadedBy: clampStr(adminUid, 128) || 'admin',
-          uploadedByEmail: clampStr(vf.uploadedByEmail ?? '', 160),
-          notes: clampStr(vf.notes ?? '', 500),
-          createdBy: adminUid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `clientDirectories/${clientId}/vaultFiles/${vfId}`);
-      }
-    }
-  }
-
-  return migratedCount;
+  return syncLocalPreviewClientsToCloud(adminUid, []);
 }
 
 // ----------------------------------------------------------------------------
@@ -689,6 +779,23 @@ export async function getClientDirectoryByIdCloud(clientId: string): Promise<Cli
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
   }
+}
+
+export function subscribeClientDirectoryCloud(
+  clientId: string,
+  onUpdate: (dir: ClientDirectory | null) => void
+): Unsubscribe {
+  const cleanId = sanitizeDocId(clientId);
+  const path = `clientDirectories/${cleanId}`;
+  return onSnapshot(
+    doc(db, 'clientDirectories', cleanId),
+    (snap) => {
+      onUpdate(snap.exists() ? mapDirectoryDoc(snap.id, snap.data()) : null);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+  );
 }
 
 export async function createClientDirectoryCloud(params: {
@@ -826,7 +933,7 @@ export async function assignClientEmailCloud(params: {
     handleFirestoreError(err, OperationType.WRITE, invitePath);
   }
 
-  // Sync assignedEmail onto subcollection documents so client queries/rules work seamlessly
+  // Sync assignedEmail onto subcollection documents (and vault file chunks) so client queries/rules work seamlessly
   const subcollections = ['ledgerEntries', 'tinDirectory', 'vaultFiles'] as const;
   for (const sub of subcollections) {
     const subPath = `clientDirectories/${clientId}/${sub}`;
@@ -843,6 +950,22 @@ export async function assignClientEmailCloud(params: {
         });
         await batch.commit();
       }
+      if (sub === 'vaultFiles') {
+        for (const vfDoc of snap.docs) {
+          const chunksPath = `clientDirectories/${clientId}/vaultFiles/${vfDoc.id}/chunks`;
+          const chunksSnap = await getDocs(collection(db, chunksPath));
+          for (let i = 0; i < chunksSnap.docs.length; i += 400) {
+            const batch = writeBatch(db);
+            chunksSnap.docs.slice(i, i + 400).forEach((cd) => {
+              batch.update(cd.ref, {
+                assignedEmail: cleanEmail,
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await batch.commit();
+          }
+        }
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, subPath);
     }
@@ -853,6 +976,24 @@ export async function assignClientEmailCloud(params: {
 
 export async function deleteClientDirectoryCloud(clientId: string): Promise<void> {
   const cleanId = sanitizeDocId(clientId);
+
+  // First delete vaultFiles chunks subcollections before deleting vaultFiles
+  const vaultPath = `clientDirectories/${cleanId}/vaultFiles`;
+  try {
+    const vaultSnap = await getDocs(collection(db, vaultPath));
+    for (const vfDoc of vaultSnap.docs) {
+      const chunksPath = `${vaultPath}/${vfDoc.id}/chunks`;
+      const chunksSnap = await getDocs(collection(db, chunksPath));
+      for (let i = 0; i < chunksSnap.docs.length; i += 400) {
+        const batch = writeBatch(db);
+        chunksSnap.docs.slice(i, i + 400).forEach((cd) => batch.delete(cd.ref));
+        await batch.commit();
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, vaultPath);
+  }
+
   const subcollections = ['ledgerEntries', 'tinDirectory', 'vaultFiles'] as const;
   for (const sub of subcollections) {
     const subPath = `clientDirectories/${cleanId}/${sub}`;
@@ -939,7 +1080,7 @@ export async function loadClientLedgerBundleCloud(
     return {
       salesRows: allEntries.filter((r) => r.entryKind === 'SALES'),
       purchasesRows: allEntries.filter((r) => r.entryKind === 'PURCHASES'),
-      expenseRows: allEntries.filter((r) => r.entryKind === 'EXPENSE'),
+      expenseRows: allEntries.filter((r) => r.entryKind === 'EXPENSE' || r.entryKind === 'PURCHASES'),
       tinDirectory: tins,
       accountTitles:
         Array.isArray(dirData.accountTitles) && dirData.accountTitles.length > 0
@@ -984,7 +1125,7 @@ export function subscribeClientLedgerBundleCloud(
     onUpdate({
       salesRows: allEntries.filter((r) => r.entryKind === 'SALES'),
       purchasesRows: allEntries.filter((r) => r.entryKind === 'PURCHASES'),
-      expenseRows: allEntries.filter((r) => r.entryKind === 'EXPENSE'),
+      expenseRows: allEntries.filter((r) => r.entryKind === 'EXPENSE' || r.entryKind === 'PURCHASES'),
       tinDirectory: tins,
       accountTitles:
         Array.isArray(dirData.accountTitles) && dirData.accountTitles.length > 0
@@ -1107,7 +1248,7 @@ export async function upsertLedgerRowsCloud(params: {
   // Normalize IDs so every ID matches ^[a-zA-Z0-9_-]+$
   for (const r of params.rows) {
     const id =
-      !r.id || r.id.startsWith('row-')
+      !r.id || r.id.startsWith('row-') || r.id.startsWith('imp-')
         ? generateFirestoreDocId('row')
         : sanitizeDocId(r.id, 'row');
     normalizedRows.push({
@@ -1315,6 +1456,220 @@ export async function listVaultFilesCloud(
   return perDir.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+export function subscribeVaultFilesCloud(
+  sessionUser: UserProfile,
+  directories: ClientDirectory[],
+  onUpdate: (files: VaultXlsxFile[]) => void
+): Unsubscribe {
+  if (directories.length === 0) {
+    onUpdate([]);
+    return () => undefined;
+  }
+
+  const filesByClient = new Map<string, VaultXlsxFile[]>();
+  const emitAll = () => {
+    const merged = Array.from(filesByClient.values())
+      .flat()
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    onUpdate(merged);
+  };
+
+  const unsubs = directories.map((dir) => {
+    const cleanId = sanitizeDocId(dir.id);
+    const path = `clientDirectories/${cleanId}/vaultFiles`;
+    const q =
+      sessionUser.role === 'admin'
+        ? query(collection(db, path), orderBy('createdAt', 'desc'))
+        : query(
+            collection(db, path),
+            where('assignedEmail', '==', sessionUser.email.toLowerCase())
+          );
+    return onSnapshot(
+      q,
+      (snap) => {
+        filesByClient.set(
+          cleanId,
+          snap.docs.map((d) => mapVaultDoc(d.id, d.data()))
+        );
+        emitAll();
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    );
+  });
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+const RAW_CHUNK_BYTES = 360 * 1024;
+const MAX_CLOUD_CHUNKS = 200;
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + step));
+    let part = '';
+    for (let j = 0; j < slice.length; j++) {
+      part += String.fromCharCode(slice[j]);
+    }
+    binary += part;
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+export async function uploadVaultFileChunksCloud(params: {
+  clientId: string;
+  fileId: string;
+  assignedEmail: string;
+  actorUid: string;
+  fileOrBlob: Blob;
+  onProgress?: (percent: number, loadedBytes: number) => void;
+}): Promise<void> {
+  const cleanClientId = sanitizeDocId(params.clientId);
+  const cleanFileId = sanitizeDocId(params.fileId, 'vault');
+  const chunksPath = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
+  const contentType = clampStr(
+    params.fileOrBlob.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    128
+  );
+  const buffer = await params.fileOrBlob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length === 0) return;
+
+  const totalChunks = Math.ceil(bytes.length / RAW_CHUNK_BYTES);
+  if (totalChunks > MAX_CLOUD_CHUNKS) {
+    throw new Error('File exceeds the 70 MB direct Firestore sync limit.');
+  }
+
+  let resolvedEmail = clampStr(params.assignedEmail.toLowerCase(), 160);
+  if (!resolvedEmail) {
+    try {
+      const parentSnap = await getDoc(doc(db, 'clientDirectories', cleanClientId));
+      if (parentSnap.exists()) {
+        resolvedEmail = clampStr(String(parentSnap.data().assignedEmail ?? '').toLowerCase(), 160);
+      }
+    } catch {
+      resolvedEmail = '';
+    }
+  }
+
+  for (let idx = 0; idx < totalChunks; idx++) {
+    const start = idx * RAW_CHUNK_BYTES;
+    const end = Math.min(bytes.length, start + RAW_CHUNK_BYTES);
+    const slice = bytes.subarray(start, end);
+    const dataBase64 = uint8ToBase64(slice);
+    const chunkId = `chunk_${String(idx).padStart(4, '0')}`;
+    const chunkRef = doc(db, chunksPath, chunkId);
+    const chunkDocPath = `${chunksPath}/${chunkId}`;
+
+    try {
+      const snap = await getDoc(chunkRef);
+      if (snap.exists()) {
+        await updateDoc(chunkRef, {
+          chunkIndex: idx,
+          totalChunks,
+          contentType,
+          dataBase64,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(chunkRef, {
+          clientDirectoryId: cleanClientId,
+          fileId: cleanFileId,
+          assignedEmail: resolvedEmail,
+          chunkIndex: idx,
+          totalChunks,
+          contentType,
+          dataBase64,
+          createdBy: params.actorUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      params.onProgress?.(Math.min(99, Math.round(((idx + 1) / totalChunks) * 95)), end);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, chunkDocPath);
+    }
+  }
+
+  // Delete any stale trailing chunks if an updated file is smaller
+  try {
+    const existingSnap = await getDocs(collection(db, chunksPath));
+    const stale = existingSnap.docs.filter((d) => Number(d.data().chunkIndex ?? -1) >= totalChunks);
+    if (stale.length > 0) {
+      const batch = writeBatch(db);
+      stale.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+  } catch {
+    // Non-fatal if cleanup skipped
+  }
+
+  params.onProgress?.(100, bytes.length);
+}
+
+export async function downloadVaultFileBlobCloud(
+  clientId: string,
+  fileId: string,
+  sessionUser: UserProfile
+): Promise<Blob | null> {
+  const cleanClientId = sanitizeDocId(clientId);
+  const cleanFileId = sanitizeDocId(fileId);
+  const chunksPath = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
+
+  try {
+    const q =
+      sessionUser.role === 'admin'
+        ? collection(db, chunksPath)
+        : query(
+            collection(db, chunksPath),
+            where('assignedEmail', '==', sessionUser.email.toLowerCase()),
+            where('clientDirectoryId', '==', cleanClientId),
+            where('fileId', '==', cleanFileId)
+          );
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+
+    const sortedDocs = snap.docs
+      .map((d) => d.data())
+      .sort((a, b) => Number(a.chunkIndex ?? 0) - Number(b.chunkIndex ?? 0));
+
+    const expectedTotal = Number(sortedDocs[0]?.totalChunks ?? sortedDocs.length);
+    if (sortedDocs.length < expectedTotal) {
+      return null;
+    }
+
+    const parts = sortedDocs.slice(0, expectedTotal).map((d) => base64ToUint8(String(d.dataBase64 ?? '')));
+    const totalBytes = parts.reduce((sum, p) => sum + p.length, 0);
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const part of parts) {
+      merged.set(part, offset);
+      offset += part.length;
+    }
+
+    const contentType = String(
+      sortedDocs[0]?.contentType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    return new Blob([merged], { type: contentType });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, chunksPath);
+  }
+}
+
 export async function upsertVaultFileCloud(params: {
   clientId: string;
   assignedEmail: string;
@@ -1327,12 +1682,24 @@ export async function upsertVaultFileCloud(params: {
   const path = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}`;
   const ref = doc(db, 'clientDirectories', cleanClientId, 'vaultFiles', cleanFileId);
 
+  let resolvedEmail = clampStr(params.assignedEmail.toLowerCase(), 160);
+  if (!resolvedEmail) {
+    try {
+      const parentSnap = await getDoc(doc(db, 'clientDirectories', cleanClientId));
+      if (parentSnap.exists()) {
+        resolvedEmail = clampStr(String(parentSnap.data().assignedEmail ?? '').toLowerCase(), 160);
+      }
+    } catch {
+      resolvedEmail = '';
+    }
+  }
+
   const previewRowMaps = (params.data.previewRows ?? []).slice(0, 25).map((r) => ({
     cells: (Array.isArray(r) ? r : []).slice(0, 100).map((cell) => clampStr(cell, 500)),
   }));
 
   const common = {
-    assignedEmail: clampStr(params.assignedEmail.toLowerCase(), 160),
+    assignedEmail: resolvedEmail,
     fileName: clampStr((params.data.fileName || '').replace(/\.\./g, ''), 255) || 'workbook.xlsx',
     storagePath: clampStr((params.data.storagePath || '').replace(/\.\./g, '').replace(/^\/+/, ''), 512) || `${cleanClientId}/workbook.xlsx`,
     bucketName: 'ledger-vault',
@@ -1377,7 +1744,18 @@ export async function upsertVaultFileCloud(params: {
 export async function deleteVaultFileCloud(clientId: string, fileId: string): Promise<void> {
   const cleanClientId = sanitizeDocId(clientId);
   const cleanFileId = sanitizeDocId(fileId);
+  const chunksPath = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
   const path = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}`;
+  try {
+    const chunksSnap = await getDocs(collection(db, chunksPath));
+    for (let i = 0; i < chunksSnap.docs.length; i += 400) {
+      const batch = writeBatch(db);
+      chunksSnap.docs.slice(i, i + 400).forEach((cd) => batch.delete(cd.ref));
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, chunksPath);
+  }
   try {
     await deleteDoc(doc(db, 'clientDirectories', cleanClientId, 'vaultFiles', cleanFileId));
   } catch (err) {

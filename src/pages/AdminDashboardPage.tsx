@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -7,6 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   Cloud,
+  Download,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -16,9 +17,11 @@ import {
   Layers,
   Loader2,
   LogOut,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
   UserCircle2,
   Users,
   X,
@@ -34,23 +37,31 @@ import {
 import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useAuth } from '@/lib/authContext';
 import { subscribeBrowserSync } from '@/lib/browserSync';
-import { subscribeClientDirectoriesCloud } from '@/lib/firebaseStore';
+import {
+  getPendingLocalPreviewSummary,
+  subscribeClientDirectoriesCloud,
+  subscribeVaultFilesCloud,
+  syncLocalPreviewClientsToCloud,
+} from '@/lib/firebaseStore';
 import {
   assignClientLoginCredentials,
   createClientDirectoryWithCredentials,
   deleteClientDirectory,
+  deleteVaultFileRecord,
+  downloadVaultXlsxBlob,
   getClientDirectoryById,
   listClientDirectories,
   listVaultFiles,
   loadClientLedgerBundle,
   subscribeAdminDashboardSupabase,
+  uploadCustomXlsxToVault,
 } from '@/lib/portalStore';
 import type { SyncStatus } from '@/lib/supabase';
 import { formatFileSize } from '@/lib/vaultService';
 import type { ClientDirectory, TaxClassification, VaultXlsxFile } from '@/types/portal';
 import type { LedgerMode, LedgerRow } from '@/types/tax';
 import { exportFilingCsv, triggerFileDownload } from '@/utils/csvCodec';
-import { collectAvailableYears, formatTin } from '@/utils/taxEngine';
+import { collectAvailableYears, formatTin, getRowFilingMonth, getRowFilingYear } from '@/utils/taxEngine';
 import {
   buildConsolidatedFilingXlsxBlob,
   buildFilingXlsxBlob,
@@ -114,6 +125,19 @@ export const AdminDashboardPage: React.FC = () => {
     isSupabaseMode || isCloudSyncMode ? 'syncing' : 'local'
   );
   const [syncError, setSyncError] = useState<string | undefined>(undefined);
+
+  // Cloud vault upload/download & local-to-cloud migration state
+  const [pendingLocal, setPendingLocal] = useState<{
+    clientCount: number;
+    entryCount: number;
+    vaultFileCount: number;
+  }>({ clientCount: 0, entryCount: 0, vaultFileCount: 0 });
+  const [pushingLocal, setPushingLocal] = useState(false);
+  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
+  const [uploadingClientId, setUploadingClientId] = useState<string | null>(null);
+  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+  const uploadTargetClientRef = useRef<ClientDirectory | null>(null);
+  const vaultUploadInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
@@ -239,9 +263,6 @@ export const AdminDashboardPage: React.FC = () => {
         setLoading(false);
         setSyncStatus('synced');
         setSyncError(undefined);
-        void listVaultFiles()
-          .then((files) => setVaultFiles(files))
-          .catch(() => undefined);
       });
       return () => unsub();
     }
@@ -314,6 +335,22 @@ export const AdminDashboardPage: React.FC = () => {
     }
     return undefined;
   }, [clientId, isCloudSyncMode, isSupabaseMode, loadMasterData, user]);
+
+  useEffect(() => {
+    if (!isCloudSyncMode || !user || clientId) return undefined;
+    const unsubVault = subscribeVaultFilesCloud(user, directories, (files) => {
+      setVaultFiles(files);
+    });
+    return () => unsubVault();
+  }, [clientId, directories, isCloudSyncMode, user]);
+
+  useEffect(() => {
+    if (!isCloudSyncMode || user?.role !== 'admin') {
+      setPendingLocal({ clientCount: 0, entryCount: 0, vaultFileCount: 0 });
+      return;
+    }
+    setPendingLocal(getPendingLocalPreviewSummary(directories));
+  }, [directories, isCloudSyncMode, user?.role]);
 
   useEffect(() => {
     if (!clientId) {
@@ -431,6 +468,114 @@ export const AdminDashboardPage: React.FC = () => {
       showToast(err instanceof Error ? err.message : 'Unable to delete directory.', 'error');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handlePushLocalToCloud = async () => {
+    if (!user) return;
+    setPushingLocal(true);
+    setSyncStatus('syncing');
+    try {
+      const pushed = await syncLocalPreviewClientsToCloud(user.id, directories);
+      setPendingLocal({ clientCount: 0, entryCount: 0, vaultFileCount: 0 });
+      setSyncStatus('synced');
+      showToast(
+        pushed > 0
+          ? `Synced ${pushed} local client director${pushed === 1 ? 'y' : 'ies'} & .xlsx files to Cloud Sync.`
+          : 'All local device data is already synced to Cloud.'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to push local data to Cloud Sync.';
+      setSyncStatus('error');
+      setSyncError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setPushingLocal(false);
+    }
+  };
+
+  const handleDownloadVaultFile = async (vf: VaultXlsxFile) => {
+    setDownloadingFileId(vf.id);
+    try {
+      const blob = await downloadVaultXlsxBlob(vf);
+      if (blob) {
+        downloadXlsxBlob(vf.fileName, blob);
+        showToast(`Downloaded ${vf.fileName}`);
+        return;
+      }
+      if (vf.storagePath.includes('/auto_')) {
+        const bundle = await loadClientLedgerBundle(vf.clientDirectoryId);
+        const [monthPart, yearPart] = vf.taxPeriod.split('-');
+        const sales = bundle.salesRows.filter((r) => {
+          const m = getRowFilingMonth(r) || bundle.monthCover;
+          const y = getRowFilingYear(r) || bundle.yearCover;
+          return !yearPart ? y === vf.taxYear : m === monthPart && y === yearPart;
+        });
+        const purchases = bundle.expenseRows.filter((r) => {
+          const m = getRowFilingMonth(r) || bundle.monthCover;
+          const y = getRowFilingYear(r) || bundle.yearCover;
+          return !yearPart ? y === vf.taxYear : m === monthPart && y === yearPart;
+        });
+        const rebuilt = buildConsolidatedFilingXlsxBlob(sales, purchases);
+        downloadXlsxBlob(vf.fileName, rebuilt);
+        showToast(`Downloaded ${vf.fileName}`);
+        return;
+      }
+      showToast('This file has not finished syncing binary chunks from its original device yet.', 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to download workbook.', 'error');
+    } finally {
+      setDownloadingFileId(null);
+    }
+  };
+
+  const handleTriggerVaultUpload = (dir: ClientDirectory) => {
+    uploadTargetClientRef.current = dir;
+    vaultUploadInputRef.current?.click();
+  };
+
+  const handleVaultFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetDir = uploadTargetClientRef.current;
+    e.target.value = '';
+    if (!file || !targetDir) return;
+    setUploadingClientId(targetDir.id);
+    setSyncStatus(isCloudSyncMode || isSupabaseMode ? 'syncing' : 'local');
+    try {
+      const yearStr = String(Math.max(2026, new Date().getFullYear()));
+      const saved = await uploadCustomXlsxToVault({
+        client: targetDir,
+        file,
+        taxYear: yearStr,
+        taxPeriod: yearStr,
+        entryScope: 'SLP',
+        notes: 'Uploaded to Global .XLSX Vault',
+      });
+      setVaultFiles((prev) => [saved, ...prev.filter((f) => f.id !== saved.id)]);
+      if (isCloudSyncMode || isSupabaseMode) setSyncStatus('synced');
+      showToast(`Uploaded & synced ${saved.fileName} to Cloud Vault.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to upload .xlsx file.';
+      if (isCloudSyncMode || isSupabaseMode) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      showToast(msg, 'error');
+    } finally {
+      setUploadingClientId(null);
+    }
+  };
+
+  const handleDeleteVaultFile = async (vf: VaultXlsxFile) => {
+    setDeletingFileId(vf.id);
+    try {
+      await deleteVaultFileRecord(vf);
+      setVaultFiles((prev) => prev.filter((f) => f.id !== vf.id));
+      showToast(`Removed ${vf.fileName} from vault.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to remove file.', 'error');
+    } finally {
+      setDeletingFileId(null);
     }
   };
 
@@ -595,6 +740,52 @@ export const AdminDashboardPage: React.FC = () => {
         </header>
 
         <main className="flex-1 p-4 pb-24 sm:p-6 lg:pb-6 space-y-4 sm:space-y-5 max-w-[1440px] w-full mx-auto min-w-0">
+          {!isCloudSyncMode && !isSupabaseMode && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200/90 bg-amber-50/90 backdrop-blur-md px-4 py-2.5 text-xs leading-normal text-amber-900">
+              <div className="flex items-start sm:items-center gap-2 font-medium min-w-0">
+                <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+                <span className="break-words">
+                  <strong>Local Device Mode:</strong> Clients, ledgers, and .xlsx files saved here
+                  stay only on this browser and will <strong>not</strong> sync to your phone. Sign
+                  out and choose <strong>Continue with Google</strong> for live cross-device sync.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" />
+                <span>Switch to Cloud Sync</span>
+              </button>
+            </div>
+          )}
+
+          {isCloudSyncMode && pendingLocal.clientCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/90 backdrop-blur-md px-4 py-3 text-xs leading-normal text-slate-800">
+              <div className="flex items-start sm:items-center gap-2 font-medium min-w-0">
+                <Cloud className="h-4 w-4 text-[#0B4DA2] shrink-0 mt-0.5 sm:mt-0" />
+                <span className="break-words">
+                  <strong>Unsynced Local Data Found:</strong> {pendingLocal.clientCount} client
+                  {pendingLocal.clientCount === 1 ? '' : 's'}, {pendingLocal.entryCount} ledger{' '}
+                  {pendingLocal.entryCount === 1 ? 'entry' : 'entries'}, and{' '}
+                  {pendingLocal.vaultFileCount} .xlsx file
+                  {pendingLocal.vaultFileCount === 1 ? '' : 's'} saved locally on this browser can
+                  be pushed to Cloud Sync now.
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={pushingLocal}
+                onClick={() => void handlePushLocalToCloud()}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#0B4DA2] px-3.5 text-xs font-semibold text-white hover:bg-[#093D82] disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${pushingLocal ? 'animate-spin' : ''}`} />
+                <span>{pushingLocal ? 'Syncing to Cloud...' : 'Sync Local Data to Cloud'}</span>
+              </button>
+            </div>
+          )}
+
           {/* Minimalist KPI Cards */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-3.5">
             <div className="flex flex-col justify-between rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
@@ -973,6 +1164,13 @@ export const AdminDashboardPage: React.FC = () => {
               mobileSection === 'VAULT' ? 'block' : 'hidden lg:block'
             } overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]`}
           >
+            <input
+              ref={vaultUploadInputRef}
+              type="file"
+              accept=".xlsx,.xlsm"
+              onChange={(e) => void handleVaultFileSelected(e)}
+              className="hidden"
+            />
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200/70 px-4 py-3.5 sm:px-5">
               <h2 className="inline-flex items-center gap-2 font-display text-sm font-bold leading-snug text-slate-900">
                 <HardDrive className="h-4 w-4 text-[#0B4DA2] shrink-0" />
@@ -999,6 +1197,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <div className="divide-y divide-slate-200/70 md:hidden">
                   {directories.map((dir) => {
                     const usage = storageByClient.get(dir.id) ?? { bytes: 0, count: 0 };
+                    const isUploading = uploadingClientId === dir.id;
                     return (
                       <div key={dir.id} className="p-4 space-y-3">
                         <div className="flex items-start justify-between gap-2.5">
@@ -1021,7 +1220,7 @@ export const AdminDashboardPage: React.FC = () => {
                             <span className="truncate">{dir.slug}_SALES_AND_PURCHASES.xlsx</span>
                           </div>
                           <div className="font-mono text-[10px] leading-normal text-slate-500">
-                            2 Sheets: SALES &amp; PURCHASES ({usage.count} synced period
+                            2 Sheets: SALES &amp; PURCHASES ({usage.count} synced file
                             {usage.count === 1 ? '' : 's'})
                           </div>
                         </div>
@@ -1035,20 +1234,29 @@ export const AdminDashboardPage: React.FC = () => {
                             <Calendar className="h-3.5 w-3.5 shrink-0" />
                             <span>Choose Month / Quarter</span>
                           </button>
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-3 gap-2">
                             <button
                               type="button"
                               onClick={() => navigate(`/admin/client/${dir.id}`)}
-                              className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-2 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
-                              Open Client
+                              Open
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isUploading}
+                              onClick={() => handleTriggerVaultUpload(dir)}
+                              className="inline-flex h-10 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 text-xs font-medium leading-normal text-[#0B4DA2] hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Upload className="h-3.5 w-3.5 shrink-0" />
+                              <span>{isUploading ? '...' : 'Upload'}</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
-                              className="inline-flex h-10 items-center justify-center rounded-xl bg-[#18181B] px-3 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
+                              className="inline-flex h-10 items-center justify-center rounded-xl bg-[#18181B] px-2 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
                             >
-                              Download
+                              Export
                             </button>
                           </div>
                         </div>
@@ -1072,6 +1280,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <tbody className="divide-y divide-slate-200/70">
                       {directories.map((dir) => {
                         const usage = storageByClient.get(dir.id) ?? { bytes: 0, count: 0 };
+                        const isUploading = uploadingClientId === dir.id;
                         return (
                           <tr key={dir.id} className="hover:bg-[#F5F9FE]/80 transition-colors">
                             <td className="px-4 py-3.5 max-w-[240px] font-semibold leading-normal text-slate-900 break-words">
@@ -1096,7 +1305,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 </span>
                               </div>
                               <div className="font-mono text-[10px] leading-normal text-slate-500">
-                                2 Sheets: SALES &amp; PURCHASES ({usage.count} synced period
+                                2 Sheets: SALES &amp; PURCHASES ({usage.count} synced file
                                 {usage.count === 1 ? '' : 's'})
                               </div>
                             </td>
@@ -1125,6 +1334,16 @@ export const AdminDashboardPage: React.FC = () => {
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={isUploading}
+                                  onClick={() => handleTriggerVaultUpload(dir)}
+                                  title="Upload .xlsx file to synced Cloud Vault"
+                                  className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-[#BBD6F2] bg-white px-2.5 text-[11px] font-semibold leading-normal text-[#0B4DA2] hover:bg-[#EBF3FC] disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Upload className="h-3 w-3 shrink-0" />
+                                  <span>{isUploading ? 'Uploading...' : 'Upload .xlsx'}</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
                                   className="inline-flex h-8 items-center justify-center rounded-xl bg-[#18181B] px-3 text-[11px] font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
                                 >
@@ -1137,6 +1356,82 @@ export const AdminDashboardPage: React.FC = () => {
                       })}
                     </tbody>
                   </table>
+                </div>
+
+                {/* Live Synced .XLSX Workbooks List */}
+                <div className="border-t border-slate-200/80 bg-[#F8FBFF]/75 px-4 py-3.5 sm:px-5">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                      Synced .XLSX Files ({vaultFiles.length})
+                    </h3>
+                    <span className="text-[11px] text-slate-500">
+                      Live synced across all signed-in devices
+                    </span>
+                  </div>
+                  {vaultFiles.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300/80 bg-white/60 px-4 py-4 text-center text-xs text-slate-500">
+                      No .xlsx workbooks stored yet. Save ledger entries or upload an .xlsx file to
+                      sync across devices.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-200/70 rounded-xl border border-slate-200/80 bg-white/90 overflow-hidden">
+                      {vaultFiles.map((vf) => {
+                        const ownerDir = directories.find((d) => d.id === vf.clientDirectoryId);
+                        const isDownloading = downloadingFileId === vf.id;
+                        const isDeletingFile = deletingFileId === vf.id;
+                        return (
+                          <div
+                            key={vf.id}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 hover:bg-[#F5F9FE]/70 transition-colors"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 min-w-0">
+                                <FileSpreadsheet className="h-3.5 w-3.5 text-[#0B4DA2] shrink-0" />
+                                <span className="truncate">{vf.fileName}</span>
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-slate-500 break-words">
+                                <span className="font-medium text-slate-700">
+                                  {ownerDir?.companyName ?? vf.clientDirectoryId}
+                                </span>
+                                {' · '}
+                                <span>{vf.taxPeriod}</span>
+                                {' · '}
+                                <span className="tabular-nums-mono">
+                                  {formatFileSize(vf.sizeBytes)}
+                                </span>
+                                {vf.notes ? ` · ${vf.notes}` : ''}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isDownloading}
+                                onClick={() => void handleDownloadVaultFile(vf)}
+                                className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-[#BBD6F2] bg-[#EBF3FC] px-2.5 text-[11px] font-semibold text-[#0B4DA2] hover:bg-[#DCEBFB] disabled:opacity-50 cursor-pointer"
+                              >
+                                {isDownloading ? (
+                                  <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                                ) : (
+                                  <Download className="h-3 w-3 shrink-0" />
+                                )}
+                                <span>{isDownloading ? 'Loading...' : 'Download'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeletingFile}
+                                onClick={() => void handleDeleteVaultFile(vf)}
+                                aria-label={`Delete ${vf.fileName}`}
+                                title="Delete workbook from vault"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </>
             )}

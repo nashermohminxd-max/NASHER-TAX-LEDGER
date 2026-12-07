@@ -3,6 +3,7 @@ import { FolderLock, Loader2, LogOut } from 'lucide-react';
 import { ClientWorkspaceView } from '@/components/ClientWorkspaceView';
 import { useAuth } from '@/lib/authContext';
 import { subscribeBrowserSync } from '@/lib/browserSync';
+import { subscribeClientDirectoryCloud } from '@/lib/firebaseStore';
 import { getClientDirectoryById, subscribeClientDirectorySupabase } from '@/lib/portalStore';
 import type { ClientDirectory } from '@/types/portal';
 
@@ -21,6 +22,19 @@ export const ClientPortalPage: React.FC = () => {
     }
 
     setLoading(true);
+
+    if (isCloudSyncMode) {
+      const unsubCloud = subscribeClientDirectoryCloud(targetId, (found) => {
+        if (!active) return;
+        setDirectory(found);
+        setLoading(false);
+      });
+      return () => {
+        active = false;
+        unsubCloud();
+      };
+    }
+
     getClientDirectoryById(targetId)
       .then((found) => {
         if (active) setDirectory(found);
@@ -28,12 +42,6 @@ export const ClientPortalPage: React.FC = () => {
       .finally(() => {
         if (active) setLoading(false);
       });
-
-    if (isCloudSyncMode) {
-      return () => {
-        active = false;
-      };
-    }
 
     if (isSupabaseMode) {
       const unsubDir = subscribeClientDirectorySupabase(targetId, () => {

@@ -17,13 +17,16 @@ import {
   deleteClientDirectoryCloud,
   deleteLedgerRowCloud,
   deleteVaultFileCloud,
+  downloadVaultFileBlobCloud,
   fetchFirebaseUserProfileById,
+  generateFirestoreDocId,
   getClientDirectoryByIdCloud,
   listClientDirectoriesCloud,
   listVaultFilesCloud,
   loadClientLedgerBundleCloud,
   sanitizeDocId,
   updateLedgerAuditStatusCloud,
+  uploadVaultFileChunksCloud,
   upsertLedgerRowsCloud,
   upsertVaultFileCloud,
 } from '@/lib/firebaseStore';
@@ -38,6 +41,7 @@ import {
 import {
   VAULT_BUCKET,
   previewXlsxFirst20Rows,
+  readLocalVaultBlob,
   removeVaultStorageObject,
   sanitizeFilename,
   sanitizeSegment,
@@ -1633,7 +1637,7 @@ async function createVaultFileMetadata(
   return mapVaultFileFromDb(data as Record<string, unknown>);
 }
 
-async function deleteVaultFileRecord(file: VaultXlsxFile): Promise<void> {
+export async function deleteVaultFileRecord(file: VaultXlsxFile): Promise<void> {
   const sessionUser = await requireDirectoryAccess(file.clientDirectoryId);
   const isAutoManaged = file.storagePath.includes('/auto_');
   if (sessionUser.role !== 'admin' && !isAutoManaged) {
@@ -1658,6 +1662,119 @@ async function deleteVaultFileRecord(file: VaultXlsxFile): Promise<void> {
 
   const { error } = await supabase.from('xlsx_files').delete().eq('id', file.id);
   if (error) throw new Error(error.message);
+}
+
+export async function downloadVaultXlsxBlob(file: VaultXlsxFile): Promise<Blob | null> {
+  const sessionUser = await requireDirectoryAccess(file.clientDirectoryId);
+
+  if (isCloudSyncActive()) {
+    const cloudBlob = await downloadVaultFileBlobCloud(
+      file.clientDirectoryId,
+      file.id,
+      sessionUser
+    );
+    if (cloudBlob) {
+      return cloudBlob;
+    }
+    return readLocalVaultBlob(file.storagePath);
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    return readLocalVaultBlob(file.storagePath);
+  }
+
+  const { data, error } = await supabase.storage
+    .from(file.bucketName || VAULT_BUCKET)
+    .download(file.storagePath);
+  if (error || !data) {
+    return readLocalVaultBlob(file.storagePath);
+  }
+  return data;
+}
+
+export async function uploadCustomXlsxToVault(params: {
+  client: ClientDirectory;
+  file: File;
+  taxYear?: string;
+  taxPeriod?: string;
+  entryScope?: VaultEntryScope;
+  notes?: string;
+  onProgress?: (percent: number, loadedBytes: number) => void;
+}): Promise<VaultXlsxFile> {
+  const { client, file, onProgress } = params;
+  const sessionUser = await requireDirectoryAccess(client.id);
+  const cleanYear = sanitizeSegment(
+    (params.taxYear || '').trim() || String(Math.max(2026, new Date().getFullYear())),
+    '2026'
+  );
+  const cleanPeriod = sanitizeSegment((params.taxPeriod || '').trim() || cleanYear, cleanYear);
+  const cleanName = sanitizeFilename(file.name);
+  const fileId = generateFirestoreDocId('vault');
+  const storagePath = `${sanitizeSegment(client.id, 'unassigned')}/${cleanYear}/${cleanPeriod}/${fileId}_${cleanName}`;
+  const preview = await previewXlsxFirst20Rows(file);
+  const entryScope: VaultEntryScope = params.entryScope ?? 'SLP';
+  const notes = stripControlChars(params.notes ?? 'Uploaded workbook').slice(0, 500);
+
+  await uploadXlsxDirectToVault({
+    file,
+    storagePath,
+    onProgress: (pct, bytes) => onProgress?.(Math.min(50, Math.round(pct / 2)), bytes),
+  });
+
+  if (isCloudSyncActive()) {
+    const saved = await upsertVaultFileCloud({
+      clientId: client.id,
+      assignedEmail: client.assignedEmail ?? '',
+      fileId,
+      data: {
+        clientDirectoryId: client.id,
+        fileName: cleanName,
+        storagePath,
+        bucketName: VAULT_BUCKET,
+        sizeBytes: file.size,
+        taxYear: cleanYear,
+        taxPeriod: cleanPeriod,
+        entryScope,
+        sheetName: preview.sheetNames.join(' & ') || preview.sheetName || 'Sheet1',
+        previewHeaders: preview.headers,
+        previewRows: preview.rows.slice(0, 20),
+        uploadedBy: sessionUser.id,
+        uploadedByEmail: sessionUser.email,
+        notes,
+      },
+      actorUid: sessionUser.id,
+    });
+    await uploadVaultFileChunksCloud({
+      clientId: client.id,
+      fileId: saved.id,
+      assignedEmail: client.assignedEmail ?? '',
+      actorUid: sessionUser.id,
+      fileOrBlob: file,
+      onProgress: (pct, bytes) => onProgress?.(50 + Math.round(pct / 2), bytes),
+    });
+    return saved;
+  }
+
+  onProgress?.(100, file.size);
+  return createVaultFileMetadata(
+    {
+      clientDirectoryId: client.id,
+      fileName: cleanName,
+      storagePath,
+      bucketName: VAULT_BUCKET,
+      sizeBytes: file.size,
+      taxYear: cleanYear,
+      taxPeriod: cleanPeriod,
+      entryScope,
+      sheetName: preview.sheetNames.join(' & ') || preview.sheetName || 'Sheet1',
+      previewHeaders: preview.headers,
+      previewRows: preview.rows.slice(0, 20),
+      uploadedBy: sessionUser.id,
+      uploadedByEmail: sessionUser.email,
+      notes,
+    },
+    client.assignedEmail ?? ''
+  );
 }
 
 /**
@@ -1776,7 +1893,7 @@ export async function syncConsolidatedPeriodToAdminVault(params: {
 
   if (isCloudSyncActive()) {
     const fileId = existing?.id || sanitizeDocId(`auto_${taxPeriod}`, 'vault');
-    return upsertVaultFileCloud({
+    const saved = await upsertVaultFileCloud({
       clientId: client.id,
       assignedEmail: client.assignedEmail ?? '',
       fileId,
@@ -1798,6 +1915,14 @@ export async function syncConsolidatedPeriodToAdminVault(params: {
       },
       actorUid: sessionUser.id,
     });
+    await uploadVaultFileChunksCloud({
+      clientId: client.id,
+      fileId: saved.id,
+      assignedEmail: client.assignedEmail ?? '',
+      actorUid: sessionUser.id,
+      fileOrBlob: file,
+    });
+    return saved;
   }
 
   if (existing) {

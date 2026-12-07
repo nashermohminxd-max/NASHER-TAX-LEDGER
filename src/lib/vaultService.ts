@@ -62,6 +62,23 @@ async function saveLocalVaultBlob(storagePath: string, blob: Blob): Promise<void
   });
 }
 
+export async function readLocalVaultBlob(storagePath: string): Promise<Blob | null> {
+  try {
+    const db = await openBlobDb();
+    return await new Promise<Blob | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(storagePath);
+      req.onsuccess = () => {
+        const res = req.result;
+        resolve(res instanceof Blob ? res : null);
+      };
+      req.onerror = () => reject(req.error ?? new Error('Failed reading workbook from IndexedDB'));
+    });
+  } catch {
+    return null;
+  }
+}
+
 async function deleteLocalVaultBlob(storagePath: string): Promise<void> {
   try {
     const db = await openBlobDb();

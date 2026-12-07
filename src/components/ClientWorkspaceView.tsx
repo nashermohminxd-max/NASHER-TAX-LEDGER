@@ -270,7 +270,8 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
               bundle.monthCover,
               bundle.yearCover
             );
-          } else if (missingExpenses.length > 0) {
+          }
+          if (missingExpenses.length > 0) {
             await syncPeriodsRef.current(
               'EXPENSE',
               bundle.expenseRows,
@@ -657,9 +658,14 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     [monthlyExpenseRows]
   );
   const netVatPayable = useMemo(
-    () => round2(salesSummary.vat - expensesSummary.vat),
-    [salesSummary.vat, expensesSummary.vat]
+    () => round2(salesSummary.vat - expensesSummary.vat - salesSummary.wtVat5),
+    [salesSummary.vat, expensesSummary.vat, salesSummary.wtVat5]
   );
+  const salesCwtOnly = useMemo(
+    () => round2(salesSummary.wtGoods1 + salesSummary.wtServices2 + salesSummary.wtRental5),
+    [salesSummary.wtGoods1, salesSummary.wtServices2, salesSummary.wtRental5]
+  );
+  const expensesEwtTotal = expensesSummary.totalWithholding;
 
   const retryManualSync = useCallback(async () => {
     if (!isSupabaseMode && !isCloudSyncMode) return;
@@ -1331,6 +1337,27 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         </header>
 
         <main className="flex-1 p-4 pb-24 sm:p-6 lg:pb-6 space-y-4 sm:space-y-5 max-w-[1440px] w-full mx-auto min-w-0">
+          {!isCloudSyncMode && !isSupabaseMode && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200/90 bg-amber-50/90 backdrop-blur-md px-4 py-2.5 text-xs leading-normal text-amber-900">
+              <div className="flex items-start sm:items-center gap-2 font-medium min-w-0">
+                <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+                <span className="break-words">
+                  <strong>Local Device Mode:</strong> Data saved here stays only on this browser
+                  and does not sync to your phone. Sign out and choose{' '}
+                  <strong>Continue with Google</strong> to sync across devices.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" />
+                <span>Switch to Cloud Sync</span>
+              </button>
+            </div>
+          )}
+
           {isAdminMode && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-md px-4 py-2.5 text-xs leading-normal text-slate-800">
               <div className="flex items-start sm:items-center gap-2 font-medium min-w-0">
@@ -1352,7 +1379,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
             <>
               {section === 'LEDGER' && (
                 <div className="space-y-4 sm:space-y-5">
-                  {/* Live BIR Summary Cards (Sales, Purchases, Net VAT Payable, EWT) */}
+                  {/* Live BIR Summary Cards (Sales, Expenses, Net VAT Payable, EWT) */}
                   <div className="grid grid-cols-2 gap-3 xl:grid-cols-4 sm:gap-3.5">
                     <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
                       <div className="flex items-center justify-between gap-2">
@@ -1366,8 +1393,25 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                       <div className="mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight text-slate-900 break-words">
                         ₱{formatAccounting(salesSummary.total) === '-' ? '0.00' : formatAccounting(salesSummary.total)}
                       </div>
-                      <div className="mt-1.5 text-[11px] leading-snug text-slate-500 tabular-nums-mono break-words">
-                        Output VAT: ₱{formatAccounting(salesSummary.vat) === '-' ? '0.00' : formatAccounting(salesSummary.vat)}
+                      <div className="mt-2 space-y-1 border-t border-slate-200/70 pt-1.5 text-[11px] leading-snug tabular-nums-mono">
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Net of VAT</span>
+                          <span className="font-semibold text-slate-800">
+                            ₱{formatAccounting(salesSummary.netOfVat) === '-' ? '0.00' : formatAccounting(salesSummary.netOfVat)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Output VAT (12%)</span>
+                          <span className="font-semibold text-[#0B4DA2]">
+                            ₱{formatAccounting(salesSummary.vat) === '-' ? '0.00' : formatAccounting(salesSummary.vat)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Non-VAT</span>
+                          <span className="font-semibold text-slate-800">
+                            ₱{formatAccounting(salesSummary.nonVatExempt) === '-' ? '0.00' : formatAccounting(salesSummary.nonVatExempt)}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -1383,14 +1427,40 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                       <div className="mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight text-slate-900 break-words">
                         ₱{formatAccounting(expensesSummary.total) === '-' ? '0.00' : formatAccounting(expensesSummary.total)}
                       </div>
-                      <div className="mt-1.5 text-[11px] leading-snug text-slate-500 tabular-nums-mono break-words">
-                        Input VAT: ₱{formatAccounting(expensesSummary.vat) === '-' ? '0.00' : formatAccounting(expensesSummary.vat)}
+                      <div className="mt-2 space-y-1 border-t border-slate-200/70 pt-1.5 text-[11px] leading-snug tabular-nums-mono">
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Net of VAT</span>
+                          <span className="font-semibold text-slate-800">
+                            ₱{formatAccounting(expensesSummary.netOfVat) === '-' ? '0.00' : formatAccounting(expensesSummary.netOfVat)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Input VAT (12%)</span>
+                          <span className="font-semibold text-[#0B4DA2]">
+                            ₱{formatAccounting(expensesSummary.vat) === '-' ? '0.00' : formatAccounting(expensesSummary.vat)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Non-VAT</span>
+                          <span className="font-semibold text-slate-800">
+                            ₱{formatAccounting(expensesSummary.nonVatExempt) === '-' ? '0.00' : formatAccounting(expensesSummary.nonVatExempt)}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
                     <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.12)]">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-[#0B4DA2]">
-                        Net VAT (Out - In)
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-[#0B4DA2]">
+                          Net VAT (Out - In)
+                        </span>
+                        <span className="text-[10px] font-semibold leading-snug text-slate-600 whitespace-nowrap">
+                          {client.taxClassification === 'NON_VAT'
+                            ? 'Non-VAT'
+                            : netVatPayable < 0
+                            ? 'Credit'
+                            : 'Payable'}
+                        </span>
                       </div>
                       <div
                         className={`mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight break-words ${
@@ -1402,31 +1472,71 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                           ? '0.00'
                           : formatAccounting(Math.abs(netVatPayable))}
                       </div>
-                      <div className="mt-1.5 text-[11px] leading-snug text-slate-600">
-                        {client.taxClassification === 'NON_VAT'
-                          ? 'Non-VAT Taxpayer'
-                          : netVatPayable < 0
-                          ? 'Excess Input VAT Credit'
-                          : 'BIR Form 2550M / 2550Q'}
+                      <div className="mt-2 space-y-1 border-t border-[#BBD6F2]/70 pt-1.5 text-[11px] leading-snug tabular-nums-mono">
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Output VAT</span>
+                          <span className="font-semibold text-slate-800">
+                            ₱{formatAccounting(salesSummary.vat) === '-' ? '0.00' : formatAccounting(salesSummary.vat)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Less: Input VAT</span>
+                          <span className="font-semibold text-slate-800">
+                            ₱{formatAccounting(expensesSummary.vat) === '-' ? '0.00' : formatAccounting(expensesSummary.vat)}
+                          </span>
+                        </div>
+                        {salesSummary.wtVat5 > 0 ? (
+                          <div className="flex items-center justify-between gap-2 text-slate-600">
+                            <span>Less: 5% Govt VAT</span>
+                            <span className="font-semibold text-slate-800">
+                              ₱{formatAccounting(salesSummary.wtVat5)}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-slate-500">
+                            {client.taxClassification === 'NON_VAT'
+                              ? 'Non-VAT Taxpayer'
+                              : netVatPayable < 0
+                              ? 'Excess Input VAT Credit'
+                              : 'BIR Form 2550M / 2550Q'}
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex flex-col justify-between min-w-0 rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500">
-                        Withholding (EWT)
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500 truncate">
+                          Withholding (EWT)
+                        </span>
+                        <span className="text-[10px] font-semibold leading-snug text-[#0B4DA2] whitespace-nowrap">
+                          0619-E / 1601-EQ
+                        </span>
                       </div>
                       <div className="mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight text-slate-900 break-words">
-                        ₱
-                        {formatAccounting(
-                          round2(salesSummary.totalWithholding + expensesSummary.totalWithholding)
-                        ) === '-'
-                          ? '0.00'
-                          : formatAccounting(
-                              round2(salesSummary.totalWithholding + expensesSummary.totalWithholding)
-                            )}
+                        ₱{formatAccounting(expensesEwtTotal) === '-' ? '0.00' : formatAccounting(expensesEwtTotal)}
                       </div>
-                      <div className="mt-1.5 text-[11px] leading-snug text-slate-500 tabular-nums-mono break-words">
-                        Sales CWT: ₱{formatAccounting(salesSummary.totalWithholding) === '-' ? '0.00' : formatAccounting(salesSummary.totalWithholding)}
+                      <div className="mt-2 space-y-1 border-t border-slate-200/70 pt-1.5 text-[11px] leading-snug tabular-nums-mono">
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Expenses EWT (1/2/5%)</span>
+                          <span className="font-semibold text-slate-800">
+                            ₱{formatAccounting(expensesEwtTotal) === '-' ? '0.00' : formatAccounting(expensesEwtTotal)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span>Sales CWT (2307)</span>
+                          <span className="font-semibold text-slate-800">
+                            ₱{formatAccounting(salesCwtOnly) === '-' ? '0.00' : formatAccounting(salesCwtOnly)}
+                          </span>
+                        </div>
+                        {salesSummary.wtVat5 > 0 && (
+                          <div className="flex items-center justify-between gap-2 text-slate-600">
+                            <span>Sales 5% Govt VAT</span>
+                            <span className="font-semibold text-slate-800">
+                              ₱{formatAccounting(salesSummary.wtVat5)}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
