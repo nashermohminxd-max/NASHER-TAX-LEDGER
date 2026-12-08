@@ -1,11 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { auth as firebaseAuth, googleProvider, isFirebaseConfigured } from '@/lib/firebase';
+import {
+  auth as firebaseAuth,
+  formatFirestoreErrorMessage,
+  googleProvider,
+  isFirebaseConfigured,
+} from '@/lib/firebase';
 import {
   migrateLocalPreviewDataToCloudIfEmpty,
   resolveFirebaseUserProfile,
@@ -35,8 +42,10 @@ interface AuthContextValue {
   loading: boolean;
   isSupabaseMode: boolean;
   isCloudSyncMode: boolean;
+  cloudAuthError: string | null;
+  clearCloudAuthError: () => void;
   signIn: (email: string, password: string) => Promise<UserProfile>;
-  signInWithGoogle: () => Promise<UserProfile>;
+  signInWithGoogle: () => Promise<UserProfile | null>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -44,6 +53,50 @@ interface AuthContextValue {
 const PREVIEW_SESSION_KEY = 'nasher_portal_preview_session_user_id_v1';
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+function isEmbeddedIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function formatGoogleAuthError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+  if (code === 'auth/popup-blocked') {
+    return isEmbeddedIframe()
+      ? 'Sign-in popup was blocked by your browser inside this embedded view. Allow popups for this site or open the app directly in a new browser tab and try again.'
+      : 'Sign-in popup was blocked by your browser. Allow popups for this site and tap Continue with Google again.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google sign-in was closed before completion. Tap Continue with Google to try again.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return `Domain "${host}" is not authorized for Google Sign-In yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Google Sign-In provider is disabled in Firebase Authentication. Enable Google under Authentication → Sign-in method.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google Cloud Sync. Check your internet connection and retry.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'An account already exists with this email using another sign-in provider.';
+  }
+  if (code === 'auth/internal-error') {
+    return 'Google Cloud Sync encountered a browser/authentication error. Allow third-party cookies/popups or open in a standard browser tab and retry.';
+  }
+  if (err instanceof Error && err.message === 'CLOUD_AUTH_EXPIRED') {
+    return 'Your Google Cloud Sync session expired or ended. Please tap Continue with Google to sign in again.';
+  }
+  return formatFirestoreErrorMessage(err);
+}
 
 function restorePreviewSessionUserSync(): string | null {
   try {
@@ -67,8 +120,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [isCloudSyncMode, setIsCloudSyncMode] = useState<boolean>(false);
+  const [cloudAuthError, setCloudAuthError] = useState<string | null>(null);
   const migratedAdminUidRef = useRef<string | null>(null);
   const inFlightFirebaseHydrationsRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
+
+  const clearCloudAuthError = useCallback(() => {
+    setCloudAuthError(null);
+  }, []);
 
   const hydrateFromSupabase = useCallback(
     async (userId: string, fallbackEmail?: string, meta?: Record<string, unknown>) => {
@@ -117,6 +175,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {
         // ignore storage errors
       }
+      setCloudAuthError(null);
       setActiveSessionUser(profile);
       setIsCloudSyncMode(true);
       setUser(profile);
@@ -193,20 +252,65 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     let unsubFirebase: (() => void) | null = null;
     if (isFirebaseConfigured) {
-      unsubFirebase = onAuthStateChanged(firebaseAuth, async (fbUser) => {
-        if (!mounted) return;
-        if (fbUser && fbUser.emailVerified) {
-          try {
-            await hydrateFromFirebase(fbUser);
-          } catch (err) {
-            console.error('Failed resolving cloud user profile:', err);
-          } finally {
-            if (mounted) setLoading(false);
-          }
-          return;
+      void (async () => {
+        try {
+          await firebaseAuth.authStateReady();
+        } catch {
+          // ignore readiness errors
         }
-        await restoreFallbackSession();
-      });
+        if (!mounted) return;
+
+        void getRedirectResult(firebaseAuth)
+          .then(async (result) => {
+            if (!mounted || !result?.user) return;
+            if (!result.user.emailVerified) {
+              setCloudAuthError('Your Google account email must be verified for Cloud Sync.');
+              await firebaseSignOut(firebaseAuth);
+              return;
+            }
+            await hydrateFromFirebase(result.user);
+          })
+          .catch((err) => {
+            if (!mounted) return;
+            const message = formatGoogleAuthError(err);
+            console.error('Google Cloud Sync redirect error:', err);
+            setCloudAuthError(message);
+          });
+
+        unsubFirebase = onAuthStateChanged(firebaseAuth, async (fbUser) => {
+          if (!mounted) return;
+          if (fbUser) {
+            if (!fbUser.emailVerified) {
+              setCloudAuthError('Your Google account email must be verified for Cloud Sync.');
+              await firebaseSignOut(firebaseAuth).catch(() => undefined);
+              await restoreFallbackSession();
+              return;
+            }
+            try {
+              await hydrateFromFirebase(fbUser);
+            } catch (err) {
+              const isExpiredSession =
+                err instanceof Error && err.message === 'CLOUD_AUTH_EXPIRED';
+              if (isExpiredSession) {
+                await firebaseSignOut(firebaseAuth).catch(() => undefined);
+                await restoreFallbackSession();
+                return;
+              }
+              console.error('Failed resolving cloud user profile:', err);
+              if (mounted) {
+                setIsCloudSyncMode(false);
+                setActiveSessionUser(null);
+                setUser(null);
+                setCloudAuthError(formatGoogleAuthError(err));
+              }
+            } finally {
+              if (mounted) setLoading(false);
+            }
+            return;
+          }
+          await restoreFallbackSession();
+        });
+      })();
     } else {
       void restoreFallbackSession();
     }
@@ -243,39 +347,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [hydrateFromFirebase, hydrateFromSupabase]);
 
-  const signInWithGoogle = useCallback(async (): Promise<UserProfile> => {
+  const signInWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
     if (!isFirebaseConfigured) {
       throw new Error('Cloud Sync is not configured.');
     }
+    setCloudAuthError(null);
     try {
       const cred = await signInWithPopup(firebaseAuth, googleProvider);
       if (!cred.user.emailVerified) {
         await firebaseSignOut(firebaseAuth);
         throw new Error('Your Google account email must be verified for Cloud Sync.');
       }
-      return hydrateFromFirebase(cred.user);
+      return await hydrateFromFirebase(cred.user);
     } catch (err: unknown) {
       const code =
         err && typeof err === 'object' && 'code' in err
           ? String((err as { code?: unknown }).code ?? '')
           : '';
-      if (code === 'auth/popup-blocked') {
-        throw new Error(
-          'Sign-in popup was blocked by your browser. Please allow popups for this site and tap Continue with Google again.'
-        );
+      if (
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment') &&
+        !isEmbeddedIframe()
+      ) {
+        try {
+          await signInWithRedirect(firebaseAuth, googleProvider);
+          return null;
+        } catch (redirectErr) {
+          const message = formatGoogleAuthError(redirectErr);
+          setCloudAuthError(message);
+          throw new Error(message);
+        }
       }
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        throw new Error('Google sign-in was cancelled before completion.');
-      }
-      if (code === 'auth/unauthorized-domain') {
-        throw new Error(
-          'This domain is not yet authorized for Google sign-in in the Cloud project settings.'
-        );
-      }
-      if (err instanceof Error) {
-        throw err;
-      }
-      throw new Error('Unable to sign in with Google.');
+      const message = formatGoogleAuthError(err);
+      setCloudAuthError(message);
+      throw new Error(message);
     }
   }, [hydrateFromFirebase]);
 
@@ -334,8 +439,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const signOut = useCallback(async () => {
+    setUser(null);
     setActiveSessionUser(null);
     setIsCloudSyncMode(false);
+    setCloudAuthError(null);
     migratedAdminUidRef.current = null;
     try {
       sessionStorage.removeItem(PREVIEW_SESSION_KEY);
@@ -349,7 +456,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut();
     }
-    setUser(null);
     emitBrowserSync('SESSION');
   }, []);
 
@@ -373,6 +479,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loading,
         isSupabaseMode: isSupabaseConfigured,
         isCloudSyncMode,
+        cloudAuthError,
+        clearCloudAuthError,
         signIn,
         signInWithGoogle,
         signOut,

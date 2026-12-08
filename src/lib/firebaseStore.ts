@@ -18,7 +18,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { upgradePurchasesRows, upgradeSalesRows, upgradeTinRecords } from '@/data/seedData';
-import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { readLocalVaultBlob } from '@/lib/vaultService';
 import { stripControlChars } from '@/lib/validation';
 import type {
@@ -330,8 +330,21 @@ function buildLedgerEntryUpdatePayload(
 // ----------------------------------------------------------------------------
 
 export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<UserProfile> {
+  try {
+    await fbUser.getIdToken();
+  } catch {
+    throw new Error('CLOUD_AUTH_EXPIRED');
+  }
+  if (!auth.currentUser || auth.currentUser.uid !== fbUser.uid) {
+    throw new Error('CLOUD_AUTH_EXPIRED');
+  }
+
   const uid = sanitizeDocId(fbUser.uid, 'user');
-  const email = clampStr((fbUser.email ?? '').toLowerCase(), 160);
+  const rawEmail =
+    fbUser.email ||
+    fbUser.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email ||
+    '';
+  const email = clampStr(rawEmail.trim().toLowerCase(), 160);
   const fullName = clampStr(fbUser.displayName || email || 'User', 200);
   const isBootstrappedAdmin = email === BOOTSTRAPPED_ADMIN_EMAIL && fbUser.emailVerified;
 
@@ -359,6 +372,9 @@ export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<
         };
       }
     } catch (err) {
+      if (!auth.currentUser) {
+        throw new Error('CLOUD_AUTH_EXPIRED');
+      }
       handleFirestoreError(err, OperationType.LIST, invitesPath);
     }
   }
@@ -369,14 +385,33 @@ export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<
     const snap = await getDoc(doc(db, 'users', uid));
     if (snap.exists()) existingData = snap.data();
   } catch (err) {
+    if (!auth.currentUser) {
+      throw new Error('CLOUD_AUTH_EXPIRED');
+    }
     handleFirestoreError(err, OperationType.GET, userPath);
   }
 
   const desiredRole: UserRole = isAdminGrant ? 'admin' : 'client';
-  const existingDirId = existingData?.clientDirectoryId ? String(existingData.clientDirectoryId) : null;
+  let existingDirId = existingData?.clientDirectoryId ? String(existingData.clientDirectoryId) : null;
+
+  // Verify any pre-existing non-admin directory still exists & belongs to this user
+  if (!isAdminGrant && existingDirId && !matchedInvite) {
+    try {
+      const dirSnap = await getDoc(doc(db, 'clientDirectories', existingDirId));
+      const dirEmail = dirSnap.exists()
+        ? String(dirSnap.data().assignedEmail ?? '').trim().toLowerCase()
+        : '';
+      if (!dirSnap.exists() || dirEmail !== email) {
+        existingDirId = null;
+      }
+    } catch {
+      existingDirId = null;
+    }
+  }
+
   let resolvedDirId = isAdminGrant
     ? existingDirId
-    : existingDirId ?? (matchedInvite?.clientDirectoryId || null);
+    : matchedInvite?.clientDirectoryId || existingDirId || null;
 
   if (!existingData) {
     const createPayload: Record<string, unknown> = {
@@ -403,6 +438,9 @@ export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<
         updatedAt: new Date().toISOString(),
       };
     } catch (err) {
+      if (!auth.currentUser) {
+        throw new Error('CLOUD_AUTH_EXPIRED');
+      }
       // Recover cleanly if a concurrent tab/listener created users/{uid} milliseconds earlier
       try {
         const raceSnap = await getDoc(doc(db, 'users', uid));
@@ -413,18 +451,26 @@ export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<
             : null;
           resolvedDirId = isAdminGrant
             ? racedDirId
-            : racedDirId ?? (matchedInvite?.clientDirectoryId || null);
+            : matchedInvite?.clientDirectoryId || racedDirId || null;
         } else {
           handleFirestoreError(err, OperationType.CREATE, userPath);
         }
       } catch {
+        if (!auth.currentUser) {
+          throw new Error('CLOUD_AUTH_EXPIRED');
+        }
         handleFirestoreError(err, OperationType.CREATE, userPath);
       }
     }
   }
 
-  // Update missing directory binding if an invite now matches
-  if (!isAdminGrant && !existingDirId && matchedInvite?.clientDirectoryId && matchedInvite?.inviteId) {
+  const storedDirId = existingData.clientDirectoryId ? String(existingData.clientDirectoryId) : null;
+  if (
+    !isAdminGrant &&
+    matchedInvite?.clientDirectoryId &&
+    matchedInvite?.inviteId &&
+    storedDirId !== matchedInvite.clientDirectoryId
+  ) {
     try {
       await updateDoc(doc(db, 'users', uid), {
         fullName,
@@ -432,7 +478,25 @@ export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<
         inviteId: matchedInvite.inviteId,
         updatedAt: serverTimestamp(),
       });
+      resolvedDirId = matchedInvite.clientDirectoryId;
     } catch (err) {
+      if (!auth.currentUser) {
+        throw new Error('CLOUD_AUTH_EXPIRED');
+      }
+      handleFirestoreError(err, OperationType.UPDATE, userPath);
+    }
+  } else if (!isAdminGrant && storedDirId && resolvedDirId === null) {
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        fullName,
+        clientDirectoryId: null,
+        inviteId: null,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (!auth.currentUser) {
+        throw new Error('CLOUD_AUTH_EXPIRED');
+      }
       handleFirestoreError(err, OperationType.UPDATE, userPath);
     }
   } else if (isAdminGrant && existingData.role !== 'admin') {
@@ -443,6 +507,9 @@ export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
+      if (!auth.currentUser) {
+        throw new Error('CLOUD_AUTH_EXPIRED');
+      }
       handleFirestoreError(err, OperationType.UPDATE, userPath);
     }
   }
@@ -459,6 +526,15 @@ export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<
 }
 
 export async function fetchFirebaseUserProfileById(userId: string): Promise<UserProfile | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return null;
+  try {
+    await currentUser.getIdToken();
+  } catch {
+    return null;
+  }
+  if (!auth.currentUser) return null;
+
   const cleanId = sanitizeDocId(userId);
   const path = `users/${cleanId}`;
   try {
@@ -475,6 +551,7 @@ export async function fetchFirebaseUserProfileById(userId: string): Promise<User
       updatedAt: toIsoString(d.updatedAt),
     };
   } catch (err) {
+    if (!auth.currentUser) return null;
     handleFirestoreError(err, OperationType.GET, path);
   }
 }

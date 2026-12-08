@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   Cloud,
+  ExternalLink,
   Eye,
   EyeOff,
   Loader2,
@@ -14,7 +15,8 @@ import npbLogo from '@/assets/npb-logo.png';
 const REMEMBER_EMAIL_KEY = 'npb_tax_ledger_remember_email_v1';
 
 export const LoginPage: React.FC = () => {
-  const { signIn, signInWithGoogle, isSupabaseMode } = useAuth();
+  const { signIn, signInWithGoogle, isSupabaseMode, cloudAuthError, clearCloudAuthError } =
+    useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState<string>(() => {
@@ -49,9 +51,15 @@ export const LoginPage: React.FC = () => {
 
   const handleGoogleSignIn = async () => {
     setError('');
+    clearCloudAuthError();
     setGoogleSubmitting(true);
+    let redirected = false;
     try {
       const profile = await signInWithGoogle();
+      if (!profile) {
+        redirected = true;
+        return;
+      }
       if (profile.role === 'admin') {
         navigate('/admin', { replace: true });
       } else {
@@ -60,13 +68,16 @@ export const LoginPage: React.FC = () => {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google Cloud Sync sign-in failed.');
     } finally {
-      setGoogleSubmitting(false);
+      if (!redirected) {
+        setGoogleSubmitting(false);
+      }
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    clearCloudAuthError();
     setSubmitting(true);
     try {
       if (rememberMe && email.trim()) {
@@ -90,6 +101,19 @@ export const LoginPage: React.FC = () => {
       setSubmitting(false);
     }
   };
+
+  const displayedError = error || cloudAuthError || '';
+  const isInIframe = (() => {
+    try {
+      return typeof window !== 'undefined' && window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+  const showOpenInNewTabHint =
+    isInIframe &&
+    (displayedError.toLowerCase().includes('popup') ||
+      displayedError.toLowerCase().includes('embedded'));
 
   return (
     <div className="relative min-h-screen w-full overflow-hidden bg-gradient-to-b from-[#4B8FD8] via-[#9DC6ED] to-[#EEF5FC] flex flex-col items-center justify-center p-4 sm:p-8">
@@ -144,10 +168,23 @@ export const LoginPage: React.FC = () => {
             </p>
           </div>
 
-          {error && (
+          {displayedError && (
             <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3.5 py-2.5 text-xs font-medium text-rose-800">
               <AlertCircle className="h-4 w-4 text-rose-600 mt-0.5 shrink-0" />
-              <span>{error}</span>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <span className="block break-words">{displayedError}</span>
+                {showOpenInNewTabHint && typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 transition-colors"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    Open in new browser tab
+                  </a>
+                )}
+              </div>
             </div>
           )}
 

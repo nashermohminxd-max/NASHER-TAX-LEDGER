@@ -336,7 +336,7 @@ service cloud.firestore {
 
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
-      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
       allow create: if isValidId(adminId)
         && isAdmin()
         && isValidAdminGrant(incoming(), adminId)
@@ -353,7 +353,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isValidId(userId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == userId));
-      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
       allow create: if isValidId(userId)
         && isVerifiedUser()
         && isValidUserProfile(incoming(), userId)
@@ -387,10 +387,20 @@ service cloud.firestore {
                 && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
               )
               || (
-                existing().clientDirectoryId == null
-                && incoming().clientDirectoryId != null
+                incoming().clientDirectoryId != null
                 && ('inviteId' in incoming())
+                && incoming().inviteId != null
                 && hasValidClientInvite(incoming().inviteId, incoming().clientDirectoryId)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'clientDirectoryId', 'inviteId', 'updatedAt'])
+              )
+              || (
+                existing().clientDirectoryId != null
+                && incoming().clientDirectoryId == null
+                && (!('inviteId' in incoming()) || incoming().inviteId == null)
+                && (
+                  !exists(/databases/$(database)/documents/clientDirectories/$(existing().clientDirectoryId))
+                  || get(/databases/$(database)/documents/clientDirectories/$(existing().clientDirectoryId)).data.assignedEmail != callerEmail()
+                )
                 && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'clientDirectoryId', 'inviteId', 'updatedAt'])
               )
             )
@@ -401,7 +411,7 @@ service cloud.firestore {
 
     match /clientInvites/{inviteId} {
       allow get: if isValidId(inviteId) && (isAdmin() || (isVerifiedUser() && existing().email == callerEmail()));
-      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && existing().email == callerEmail());
+      allow list: if isAdmin() || (isVerifiedUser() && existing().email == callerEmail());
       allow create: if isValidId(inviteId)
         && isAdmin()
         && isValidClientInvite(incoming())
@@ -419,7 +429,7 @@ service cloud.firestore {
 
     match /clientDirectories/{clientId} {
       allow get: if isValidId(clientId) && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail()));
-      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail());
+      allow list: if isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail());
       allow create: if isValidId(clientId)
         && isAdmin()
         && isValidClientDirectory(incoming())
@@ -449,7 +459,7 @@ service cloud.firestore {
         allow get: if isValidId(clientId)
           && isValidId(entryId)
           && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
-        allow list: if isBootstrappedAdmin()
+        allow list: if isAdmin()
           || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
         allow create: if isValidId(clientId)
           && isValidId(entryId)
@@ -511,7 +521,7 @@ service cloud.firestore {
         allow get: if isValidId(clientId)
           && isValidId(tinId)
           && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
-        allow list: if isBootstrappedAdmin()
+        allow list: if isAdmin()
           || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
         allow create: if isValidId(clientId)
           && isValidId(tinId)
@@ -565,7 +575,7 @@ service cloud.firestore {
         allow get: if isValidId(clientId)
           && isValidId(fileId)
           && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
-        allow list: if isBootstrappedAdmin()
+        allow list: if isAdmin()
           || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
         allow create: if isValidId(clientId)
           && isValidId(fileId)
@@ -622,7 +632,7 @@ service cloud.firestore {
             && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId && existing().fileId == fileId));
           allow list: if isValidId(clientId)
             && isValidId(fileId)
-            && (isBootstrappedAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId && existing().fileId == fileId));
+            && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId && existing().fileId == fileId));
           allow create: if isValidId(clientId)
             && isValidId(fileId)
             && isValidId(chunkId)

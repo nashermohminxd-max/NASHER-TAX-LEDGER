@@ -657,6 +657,14 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     () => computeLedgerTotals(monthlyExpenseRows, 'PURCHASES'),
     [monthlyExpenseRows]
   );
+  const salesExclVatTotal = useMemo(
+    () => round2(salesSummary.netOfVat + salesSummary.nonVatExempt),
+    [salesSummary.netOfVat, salesSummary.nonVatExempt]
+  );
+  const expensesExclVatTotal = useMemo(
+    () => round2(expensesSummary.netOfVat + expensesSummary.nonVatExempt),
+    [expensesSummary.netOfVat, expensesSummary.nonVatExempt]
+  );
   const netVatPayable = useMemo(
     () => round2(salesSummary.vat - expensesSummary.vat - salesSummary.wtVat5),
     [salesSummary.vat, expensesSummary.vat, salesSummary.wtVat5]
@@ -1391,19 +1399,13 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                         </span>
                       </div>
                       <div className="mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight text-slate-900 break-words">
-                        ₱{formatAccounting(salesSummary.total) === '-' ? '0.00' : formatAccounting(salesSummary.total)}
+                        ₱{formatAccounting(salesExclVatTotal) === '-' ? '0.00' : formatAccounting(salesExclVatTotal)}
                       </div>
                       <div className="mt-2 space-y-1 border-t border-slate-200/70 pt-1.5 text-[11px] leading-snug tabular-nums-mono">
                         <div className="flex items-center justify-between gap-2 text-slate-600">
-                          <span>Net of VAT</span>
+                          <span>VATable (Net of VAT)</span>
                           <span className="font-semibold text-slate-800">
                             ₱{formatAccounting(salesSummary.netOfVat) === '-' ? '0.00' : formatAccounting(salesSummary.netOfVat)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 text-slate-600">
-                          <span>Output VAT (12%)</span>
-                          <span className="font-semibold text-[#0B4DA2]">
-                            ₱{formatAccounting(salesSummary.vat) === '-' ? '0.00' : formatAccounting(salesSummary.vat)}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2 text-slate-600">
@@ -1411,6 +1413,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                           <span className="font-semibold text-slate-800">
                             ₱{formatAccounting(salesSummary.nonVatExempt) === '-' ? '0.00' : formatAccounting(salesSummary.nonVatExempt)}
                           </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Excl. Output VAT (12%)
                         </div>
                       </div>
                     </div>
@@ -1425,19 +1430,13 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                         </span>
                       </div>
                       <div className="mt-1.5 tabular-nums-mono text-lg sm:text-xl font-bold leading-tight text-slate-900 break-words">
-                        ₱{formatAccounting(expensesSummary.total) === '-' ? '0.00' : formatAccounting(expensesSummary.total)}
+                        ₱{formatAccounting(expensesExclVatTotal) === '-' ? '0.00' : formatAccounting(expensesExclVatTotal)}
                       </div>
                       <div className="mt-2 space-y-1 border-t border-slate-200/70 pt-1.5 text-[11px] leading-snug tabular-nums-mono">
                         <div className="flex items-center justify-between gap-2 text-slate-600">
-                          <span>Net of VAT</span>
+                          <span>VATable (Net of VAT)</span>
                           <span className="font-semibold text-slate-800">
                             ₱{formatAccounting(expensesSummary.netOfVat) === '-' ? '0.00' : formatAccounting(expensesSummary.netOfVat)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 text-slate-600">
-                          <span>Input VAT (12%)</span>
-                          <span className="font-semibold text-[#0B4DA2]">
-                            ₱{formatAccounting(expensesSummary.vat) === '-' ? '0.00' : formatAccounting(expensesSummary.vat)}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2 text-slate-600">
@@ -1445,6 +1444,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                           <span className="font-semibold text-slate-800">
                             ₱{formatAccounting(expensesSummary.nonVatExempt) === '-' ? '0.00' : formatAccounting(expensesSummary.nonVatExempt)}
                           </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Excl. Input VAT (12%)
                         </div>
                       </div>
                     </div>

@@ -34,19 +34,25 @@ interface FirestoreErrorInfo {
   };
 }
 
+const envStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || defaultFirebaseConfig.apiKey || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || defaultFirebaseConfig.authDomain || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || defaultFirebaseConfig.projectId || '',
+  apiKey: envStr(import.meta.env.VITE_FIREBASE_API_KEY) || defaultFirebaseConfig.apiKey || '',
+  authDomain:
+    envStr(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) || defaultFirebaseConfig.authDomain || '',
+  projectId:
+    envStr(import.meta.env.VITE_FIREBASE_PROJECT_ID) || defaultFirebaseConfig.projectId || '',
   storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || defaultFirebaseConfig.storageBucket || '',
+    envStr(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) ||
+    defaultFirebaseConfig.storageBucket ||
+    '',
   messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+    envStr(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) ||
     defaultFirebaseConfig.messagingSenderId ||
     '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || defaultFirebaseConfig.appId || '',
+  appId: envStr(import.meta.env.VITE_FIREBASE_APP_ID) || defaultFirebaseConfig.appId || '',
   firestoreDatabaseId:
-    import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+    envStr(import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) ||
     defaultFirebaseConfig.firestoreDatabaseId ||
     '',
 };
@@ -90,6 +96,20 @@ export function handleFirestoreError(
   const serialized = JSON.stringify(errInfo);
   console.error('Firestore Error: ', serialized);
   throw new Error(serialized);
+}
+
+export function formatFirestoreErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  try {
+    const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+    if (parsed && typeof parsed === 'object' && parsed.error) {
+      const target = parsed.path ? ` on ${parsed.path}` : '';
+      return `Cloud Sync error (${parsed.operationType ?? 'operation'}${target}): ${parsed.error}`;
+    }
+  } catch {
+    // Plain non-JSON error
+  }
+  return raw || 'Cloud Sync request failed.';
 }
 
 async function testConnection(): Promise<void> {
