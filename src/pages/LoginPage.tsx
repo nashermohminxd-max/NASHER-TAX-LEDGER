@@ -62,7 +62,7 @@ export const LoginPage: React.FC = () => {
 
       const profile = await signIn(email, password);
 
-      if (profile.role === 'admin') {
+      if (profile.role === 'admin' || profile.role === 'staff') {
         navigate('/admin', { replace: true });
       } else {
         navigate('/client', { replace: true });
@@ -145,8 +145,8 @@ export const LoginPage: React.FC = () => {
               <div className="min-w-0">
                 <span className="block font-semibold">Central Cloud Sync Storage Active</span>
                 <span className="mt-0.5 block text-slate-600">
-                  Enter your Admin or client username and password on any device to synchronize all
-                  ledgers, client files, and .xlsx storage in real time.
+                  Enter your Admin, Staff, or Client username and password on any device to
+                  synchronize all ledgers, client files, and .xlsx storage in real time.
                 </span>
               </div>
             </div>

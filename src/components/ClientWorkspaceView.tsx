@@ -63,7 +63,7 @@ import {
   safeLoadJson,
   safeSaveJson,
 } from '@/utils/clientStorage';
-import { exportFilingCsv, importFilingCsv, triggerFileDownload } from '@/utils/csvCodec';
+import { importFilingCsv } from '@/utils/csvCodec';
 import {
   FILING_MONTHS,
   collectAvailableYears,
@@ -81,7 +81,6 @@ import {
 import {
   buildConsolidatedFilingXlsxBlob,
   buildFilingXlsxBlob,
-  copyFilingTableForGoogleSheets,
   downloadXlsxBlob,
 } from '@/utils/xlsxExport';
 import { importFilingXlsxWorkbook } from '@/utils/xlsxImport';
@@ -300,7 +299,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         {
           clientId: client.id,
           assignedEmail: client.assignedEmail ?? user?.email ?? '',
-          isAdmin: isAdminMode || user?.role === 'admin',
+          isAdmin: isAdminMode || user?.role === 'admin' || user?.role === 'staff',
         },
         (bundle) => {
           if (!active) return;
@@ -1092,31 +1091,12 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     const mode: LedgerMode = params.scope;
     const rows = mode === 'SALES' ? params.salesRows : params.purchasesRows;
     const label = mode === 'PURCHASES' ? 'EXPENSES' : 'SALES';
-
-    if (params.format === 'CSV') {
-      const csv = exportFilingCsv(mode, rows);
-      triggerFileDownload(
-        `${prefix}FORMAT_FOR_FILING_${mode}_${params.filenameTag}.csv`,
-        csv
-      );
-      showToast(`Exported ${rows.length} ${label} rows (${params.periodLabel}).`);
-      return;
-    }
-    if (params.format === 'XLSX') {
-      const blob = buildFilingXlsxBlob(mode, rows);
-      downloadXlsxBlob(
-        `${prefix}FORMAT_FOR_FILING_${mode}_${params.filenameTag}.xlsx`,
-        blob
-      );
-      showToast(`Exported ${rows.length} ${label} rows (${params.periodLabel}).`);
-      return;
-    }
-    try {
-      await copyFilingTableForGoogleSheets(mode, rows);
-      showToast(`Copied ${rows.length} rows (${params.periodLabel}) for Google Sheets.`);
-    } catch {
-      showToast('Clipboard copy failed. Use Export .xlsx instead.', 'error');
-    }
+    const blob = buildFilingXlsxBlob(mode, rows);
+    downloadXlsxBlob(
+      `${prefix}FORMAT_FOR_FILING_${mode}_${params.filenameTag}.xlsx`,
+      blob
+    );
+    showToast(`Exported ${rows.length} ${label} rows (${params.periodLabel}).`);
   };
 
   const handleConfirmModalAction = async () => {
@@ -1197,7 +1177,13 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           <div className="mt-3.5 rounded-xl bg-[#F4F8FD]/90 p-3 border border-[#D4E4F7]">
             <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider leading-normal text-[#0B4DA2]">
               <Building2 className="h-3 w-3 shrink-0" />
-              <span>{isAdminMode ? 'Admin Audit View' : 'Assigned Directory'}</span>
+              <span>
+                {isAdminMode
+                  ? user?.role === 'staff'
+                    ? 'Staff Directory View'
+                    : 'Admin Audit View'
+                  : 'Assigned Directory'}
+              </span>
             </div>
             <div className="mt-1 font-display text-xs font-bold leading-snug text-slate-900 break-words">
               {client.companyName}
@@ -1214,7 +1200,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
               className="mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-3 text-xs font-semibold leading-normal text-slate-700 hover:bg-white hover:text-[#0B4DA2] transition-colors cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-              <span className="whitespace-nowrap">Back to Admin Directory</span>
+              <span className="whitespace-nowrap">
+                {user?.role === 'staff' ? 'Back to Staff Directory' : 'Back to Admin Directory'}
+              </span>
             </button>
           )}
         </div>
@@ -1380,7 +1368,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
               <div className="flex items-start sm:items-center gap-2 font-medium min-w-0">
                 <ShieldAlert className="h-4 w-4 text-[#0B4DA2] shrink-0 mt-0.5 sm:mt-0" />
                 <span className="break-words">
-                  <strong>Admin Audit Mode:</strong> Inspecting{' '}
+                  <strong>{user?.role === 'staff' ? 'Staff Directory Mode:' : 'Admin Audit Mode:'}</strong> Inspecting{' '}
                   <strong>{client.companyName}</strong>. You can approve/flag entries, edit rows,
                   or manage their .xlsx vault.
                 </span>
@@ -1853,7 +1841,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                   className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
                 >
                   <ArrowLeft className="h-4 w-4 shrink-0" />
-                  <span>Back to Admin Directory</span>
+                  <span>
+                    {user?.role === 'staff' ? 'Back to Staff Directory' : 'Back to Admin Directory'}
+                  </span>
                 </button>
               )}
 

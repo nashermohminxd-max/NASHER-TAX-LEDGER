@@ -26,7 +26,7 @@ const RoleGuard: React.FC<{
   if (loading) return <FullScreenLoader />;
   if (!user) return <Navigate to="/login" replace />;
   if (!allowedRoles.includes(user.role)) {
-    return <Navigate to={user.role === 'admin' ? '/admin' : '/client'} replace />;
+    return <Navigate to={user.role === 'client' ? '/client' : '/admin'} replace />;
   }
   return <>{children}</>;
 };
@@ -35,7 +35,7 @@ const LoginRoute: React.FC = () => {
   const { user, loading } = useAuth();
   if (loading) return <FullScreenLoader />;
   if (user) {
-    return <Navigate to={user.role === 'admin' ? '/admin' : '/client'} replace />;
+    return <Navigate to={user.role === 'client' ? '/client' : '/admin'} replace />;
   }
   return <LoginPage />;
 };
@@ -44,7 +44,7 @@ const RootRedirect: React.FC = () => {
   const { user, loading } = useAuth();
   if (loading) return <FullScreenLoader />;
   if (!user) return <Navigate to="/login" replace />;
-  return <Navigate to={user.role === 'admin' ? '/admin' : '/client'} replace />;
+  return <Navigate to={user.role === 'client' ? '/client' : '/admin'} replace />;
 };
 
 export default function App() {
@@ -58,7 +58,7 @@ export default function App() {
             <Route
               path="/admin"
               element={
-                <RoleGuard allowedRoles={['admin']}>
+                <RoleGuard allowedRoles={['admin', 'staff']}>
                   <AdminDashboardPage />
                 </RoleGuard>
               }
@@ -66,7 +66,7 @@ export default function App() {
             <Route
               path="/admin/client/:clientId"
               element={
-                <RoleGuard allowedRoles={['admin']}>
+                <RoleGuard allowedRoles={['admin', 'staff']}>
                   <AdminDashboardPage />
                 </RoleGuard>
               }

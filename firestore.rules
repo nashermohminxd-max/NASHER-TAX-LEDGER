@@ -94,7 +94,7 @@ service cloud.firestore {
         && data.spaceId == spaceId
         && isReqStr(data.name, 1, 200)
         && isReqStr(data.adminPublicKeyB64, 1, 2048)
-        && data.adminAccountId == bootstrappedAdminAccountId()
+        && isValidAccountId(data.adminAccountId)
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -114,7 +114,7 @@ service cloud.firestore {
         && data.accountId == accountId
         && isReqStr(data.username, 1, 160)
         && isStr(data.fullName, 200)
-        && data.role in ['admin', 'client']
+        && data.role in ['admin', 'staff', 'client']
         && data.status in ['active', 'revoked']
         && (data.clientDirectoryId == null || isValidId(data.clientDirectoryId))
         && isValidSpaceId(data.spaceId)
@@ -126,6 +126,28 @@ service cloud.firestore {
         && isValidHex64(data.editCommitHash)
         && isReqStr(data.adminEncryptedSecret, 1, 2048)
         && (!('lastProofReveal' in data) || isValidHex64(data.lastProofReveal))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidStaffAccount(data, spaceId, staffAccountId) {
+      return data.keys().hasAll([
+          'spaceId', 'staffAccountId', 'username', 'fullName', 'staffSpaceId',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'spaceId', 'staffAccountId', 'username', 'fullName', 'staffSpaceId',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.spaceId == spaceId
+        && data.staffAccountId == staffAccountId
+        && isValidAccountId(data.staffAccountId)
+        && isReqStr(data.username, 1, 160)
+        && isStr(data.fullName, 200)
+        && isValidSpaceId(data.staffSpaceId)
+        && data.staffSpaceId != spaceId
+        && data.status in ['active', 'revoked']
+        && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -349,6 +371,14 @@ service cloud.firestore {
           )
           || (
             accountId != bootstrappedAdminAccountId()
+            && incoming().role == 'staff'
+            && incoming().status == 'active'
+            && incoming().clientDirectoryId == null
+            && spaceExists(incoming().spaceId)
+            && get(/databases/$(database)/documents/cloudSpaces/$(incoming().spaceId)).data.adminAccountId == accountId
+          )
+          || (
+            accountId != bootstrappedAdminAccountId()
             && incoming().role == 'client'
             && incoming().status == 'active'
             && incoming().clientDirectoryId != null
@@ -369,6 +399,7 @@ service cloud.firestore {
         && incoming().editCommitHash != existing().editCommitHash
         && (
           (incoming().role == 'admin' && incoming().clientDirectoryId == null && incoming().status == 'active')
+          || (incoming().role == 'staff' && incoming().clientDirectoryId == null && incoming().status in ['active', 'revoked'])
           || (
             incoming().role == 'client'
             && (
@@ -391,6 +422,35 @@ service cloud.firestore {
         && isValidCloudSpace(incoming(), spaceId)
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+
+      match /staffAccounts/{staffAccountId} {
+        allow get: if isValidSpaceId(spaceId)
+          && isValidAccountId(staffAccountId)
+          && (resource == null || existing().spaceId == spaceId);
+        allow list: if isValidSpaceId(spaceId)
+          && existing().spaceId == spaceId;
+        allow create: if isValidSpaceId(spaceId)
+          && isValidAccountId(staffAccountId)
+          && spaceExists(spaceId)
+          && get(/databases/$(database)/documents/cloudSpaces/$(spaceId)).data.adminAccountId == bootstrappedAdminAccountId()
+          && isValidStaffAccount(incoming(), spaceId, staffAccountId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidSpaceId(spaceId)
+          && isValidAccountId(staffAccountId)
+          && spaceExists(spaceId)
+          && get(/databases/$(database)/documents/cloudSpaces/$(spaceId)).data.adminAccountId == bootstrappedAdminAccountId()
+          && isValidStaffAccount(incoming(), spaceId, staffAccountId)
+          && incoming().spaceId == existing().spaceId
+          && incoming().staffAccountId == existing().staffAccountId
+          && incoming().username == existing().username
+          && incoming().staffSpaceId == existing().staffSpaceId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'status', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
 
       match /clientDirectories/{clientId} {
         allow get: if isValidSpaceId(spaceId)

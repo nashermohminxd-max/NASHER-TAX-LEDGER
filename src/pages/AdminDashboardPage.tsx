@@ -11,6 +11,7 @@ import {
   FolderPlus,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   Pencil,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   ShieldCheck,
   Trash2,
   UserCircle2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -31,22 +33,30 @@ import { formatFirestoreErrorMessage } from '@/lib/firebase';
 import {
   getPendingLocalPreviewSummary,
   subscribeClientDirectoriesCloud,
+  subscribeStaffAccountsCloud,
   subscribeVaultFilesCloud,
   syncLocalPreviewClientsToCloud,
 } from '@/lib/firebaseStore';
 import {
-  assignClientLoginCredentials,
   createClientDirectoryWithCredentials,
+  createStaffMasterDirectory,
   deleteClientDirectory,
   getClientDirectoryById,
   listClientDirectories,
+  listStaffMasterDirectories,
   listVaultFiles,
   subscribeAdminDashboardSupabase,
   updateClientDirectoryDetails,
+  updateStaffMasterDirectoryStatus,
 } from '@/lib/portalStore';
 import type { SyncStatus } from '@/lib/supabase';
 import { formatFileSize } from '@/lib/vaultService';
-import type { ClientDirectory, TaxClassification, VaultXlsxFile } from '@/types/portal';
+import type {
+  ClientDirectory,
+  StaffDirectoryAccount,
+  TaxClassification,
+  VaultXlsxFile,
+} from '@/types/portal';
 import { formatTin } from '@/utils/taxEngine';
 
 export const AdminDashboardPage: React.FC = () => {
@@ -54,8 +64,13 @@ export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const { clientId } = useParams<{ clientId?: string }>();
 
+  const isOwnerAdmin = user?.role === 'admin';
+  const isStaffUser = user?.role === 'staff';
+
+  const [activeSection, setActiveSection] = useState<'CLIENTS' | 'STAFF'>('CLIENTS');
   const [directories, setDirectories] = useState<ClientDirectory[]>([]);
   const [vaultFiles, setVaultFiles] = useState<VaultXlsxFile[]>([]);
+  const [staffAccounts, setStaffAccounts] = useState<StaffDirectoryAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [taxFilter, setTaxFilter] = useState<'ALL' | TaxClassification>('ALL');
@@ -71,20 +86,25 @@ export const AdminDashboardPage: React.FC = () => {
   const [newTin, setNewTin] = useState('');
   const [newRdo, setNewRdo] = useState('');
   const [newTaxClass, setNewTaxClass] = useState<TaxClassification>('VAT');
-  const [assignLogin, setAssignLogin] = useState(true);
-  const [newEmail, setNewEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
   const [creating, setCreating] = useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
 
-  // Assign Login modal for existing client
-  const [credTarget, setCredTarget] = useState<ClientDirectory | null>(null);
-  const [credEmail, setCredEmail] = useState('');
-  const [credPassword, setCredPassword] = useState('');
-  const [showCredPassword, setShowCredPassword] = useState(false);
-  const [savingCred, setSavingCred] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
+
+  // Create Staff Master Directory modal state (Firm Owner only)
+  const [showCreateStaffModal, setShowCreateStaffModal] = useState(false);
+  const [staffUsername, setStaffUsername] = useState('');
+  const [staffFullName, setStaffFullName] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [showStaffPassword, setShowStaffPassword] = useState(false);
+  const [creatingStaff, setCreatingStaff] = useState(false);
+
+  // Manage Staff Master Directory modal state (Firm Owner only)
+  const [staffEditTarget, setStaffEditTarget] = useState<StaffDirectoryAccount | null>(null);
+  const [staffEditName, setStaffEditName] = useState('');
+  const [staffEditPassword, setStaffEditPassword] = useState('');
+  const [showStaffEditPassword, setShowStaffEditPassword] = useState(false);
+  const [savingStaffEdit, setSavingStaffEdit] = useState(false);
 
   // Edit Client Directory modal state
   const [editTarget, setEditTarget] = useState<ClientDirectory | null>(null);
@@ -127,14 +147,21 @@ export const AdminDashboardPage: React.FC = () => {
       setSyncStatus('local');
     }
     try {
-      const [dirs, files] = await Promise.all([listClientDirectories(), listVaultFiles()]);
+      const [dirs, files, staffList] = await Promise.all([
+        listClientDirectories(),
+        listVaultFiles(),
+        isOwnerAdmin ? listStaffMasterDirectories() : Promise.resolve([] as StaffDirectoryAccount[]),
+      ]);
       setDirectories(dirs);
       setVaultFiles(files);
+      if (isOwnerAdmin) {
+        setStaffAccounts(staffList);
+      }
       if (isSupabaseMode || isCloudSyncMode) {
         setSyncStatus('synced');
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to load admin data.';
+      const msg = err instanceof Error ? err.message : 'Unable to load directory data.';
       if (isSupabaseMode || isCloudSyncMode) {
         setSyncStatus('error');
         setSyncError(msg);
@@ -143,7 +170,7 @@ export const AdminDashboardPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [isCloudSyncMode, isSupabaseMode, showToast]);
+  }, [isCloudSyncMode, isOwnerAdmin, isSupabaseMode, showToast]);
 
   useEffect(() => {
     if (isCloudSyncMode && user && !clientId) {
@@ -256,6 +283,30 @@ export const AdminDashboardPage: React.FC = () => {
   }, [clientId, directories, isCloudSyncMode, showToast, user]);
 
   useEffect(() => {
+    if (!isCloudSyncMode || !user || !isOwnerAdmin || clientId) {
+      if (!isOwnerAdmin) setStaffAccounts([]);
+      return undefined;
+    }
+    const unsubStaff = subscribeStaffAccountsCloud(
+      user,
+      (accounts) => {
+        setStaffAccounts(accounts);
+      },
+      (err) => {
+        const msg = formatFirestoreErrorMessage(err);
+        showToast(msg, 'error');
+      }
+    );
+    return () => unsubStaff();
+  }, [clientId, isCloudSyncMode, isOwnerAdmin, showToast, user]);
+
+  useEffect(() => {
+    if (!isOwnerAdmin && activeSection === 'STAFF') {
+      setActiveSection('CLIENTS');
+    }
+  }, [activeSection, isOwnerAdmin]);
+
+  useEffect(() => {
     if (!isCloudSyncMode || user?.role !== 'admin') {
       setPendingLocal({ clientCount: 0, entryCount: 0, vaultFileCount: 0 });
       return;
@@ -318,9 +369,9 @@ export const AdminDashboardPage: React.FC = () => {
         tin: newTin,
         rdoCode: newRdo,
         taxClassification: newTaxClass,
-        assignLogin,
-        email: newEmail,
-        password: newPassword,
+        assignLogin: false,
+        email: '',
+        password: '',
       });
       setDirectories((prev) =>
         prev.some((d) => d.id === directory.id) ? prev : [directory, ...prev]
@@ -330,39 +381,11 @@ export const AdminDashboardPage: React.FC = () => {
       setNewTradeName('');
       setNewTin('');
       setNewRdo('');
-      setNewEmail('');
-      setNewPassword('');
-      setShowNewPassword(false);
       showToast(credentialNotice || `Created ${directory.companyName} directory.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to create client.', 'error');
     } finally {
       setCreating(false);
-    }
-  };
-
-  const handleAssignCredsSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!credTarget) return;
-    setSavingCred(true);
-    try {
-      const notice = await assignClientLoginCredentials({
-        clientDirectoryId: credTarget.id,
-        companyName: credTarget.companyName,
-        email: credEmail,
-        password: credPassword || undefined,
-      });
-      setDirectories((prev) =>
-        prev.map((d) =>
-          d.id === credTarget.id ? { ...d, assignedEmail: credEmail.trim().toLowerCase() } : d
-        )
-      );
-      setCredTarget(null);
-      showToast(notice || `Updated login credentials for ${credTarget.companyName}.`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to assign credentials.', 'error');
-    } finally {
-      setSavingCred(false);
     }
   };
 
@@ -443,6 +466,75 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const handleCreateStaffDirectory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!staffUsername.trim() || !staffFullName.trim()) return;
+    setCreatingStaff(true);
+    try {
+      const created = await createStaffMasterDirectory({
+        username: staffUsername,
+        fullName: staffFullName,
+        password: staffPassword,
+      });
+      setStaffAccounts((prev) =>
+        prev.some((s) => s.staffAccountId === created.staffAccountId) ? prev : [created, ...prev]
+      );
+      setShowCreateStaffModal(false);
+      setStaffUsername('');
+      setStaffFullName('');
+      setStaffPassword('');
+      setShowStaffPassword(false);
+      showToast(
+        `Created isolated Staff Master Directory for "${created.username}". They can sign in now.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to create staff master directory.',
+        'error'
+      );
+    } finally {
+      setCreatingStaff(false);
+    }
+  };
+
+  const openManageStaffModal = (staff: StaffDirectoryAccount) => {
+    setStaffEditTarget(staff);
+    setStaffEditName(staff.fullName);
+    setStaffEditPassword('');
+    setShowStaffEditPassword(false);
+  };
+
+  const handleUpdateStaffAccount = async (mode: 'save' | 'revoke' | 'reactivate') => {
+    if (!staffEditTarget) return;
+    setSavingStaffEdit(true);
+    try {
+      const updated = await updateStaffMasterDirectoryStatus({
+        staffAccountId: staffEditTarget.staffAccountId,
+        fullName: staffEditName.trim() || staffEditTarget.fullName,
+        status: mode === 'revoke' ? 'revoked' : mode === 'reactivate' ? 'active' : staffEditTarget.status,
+        newPassword: staffEditPassword.trim() ? staffEditPassword : undefined,
+      });
+      setStaffAccounts((prev) =>
+        prev.map((s) => (s.staffAccountId === updated.staffAccountId ? updated : s))
+      );
+      setStaffEditTarget(null);
+      setStaffEditPassword('');
+      if (mode === 'revoke') {
+        showToast(`Revoked access for "${updated.username}".`);
+      } else if (mode === 'reactivate') {
+        showToast(`Reactivated "${updated.username}" with new password.`);
+      } else if (staffEditPassword.trim()) {
+        showToast(`Updated details & reset password for "${updated.username}".`);
+      } else {
+        showToast(`Updated staff details for "${updated.username}".`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update staff account.', 'error');
+    } finally {
+      setSavingStaffEdit(false);
+    }
+  };
+
   // Drill-down Admin Inspection View
   if (clientId) {
     if (drillDownLoading) {
@@ -504,22 +596,62 @@ export const AdminDashboardPage: React.FC = () => {
                 NPB LEDGER
               </span>
               <span className="block text-[11px] font-medium leading-normal text-[#0B4DA2]">
-                Admin Console
+                {isStaffUser ? 'Staff Console' : 'Admin Console'}
               </span>
             </div>
           </div>
         </div>
 
         <nav className="flex flex-col gap-1 p-3 flex-1">
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#E7F0FC] px-3 py-2.5 text-xs font-semibold text-[#0B4DA2] whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => setActiveSection('CLIENTS')}
+            className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              activeSection === 'CLIENTS'
+                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                : 'text-slate-600 hover:bg-white/80 hover:text-slate-900'
+            }`}
+          >
             <span className="inline-flex items-center gap-2.5">
               <Users className="h-4 w-4 shrink-0" />
-              <span>Client Directories</span>
+              <span>{isStaffUser ? 'Staff Client Directory' : 'Client Directories'}</span>
             </span>
-            <span className="rounded-md bg-white px-1.5 py-0.5 tabular-nums-mono text-[10px] font-bold text-[#0B4DA2]">
+            <span
+              className={`rounded-md px-1.5 py-0.5 tabular-nums-mono text-[10px] font-bold ${
+                activeSection === 'CLIENTS'
+                  ? 'bg-white text-[#0B4DA2]'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
               {directories.length}
             </span>
-          </div>
+          </button>
+
+          {isOwnerAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveSection('STAFF')}
+              className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                activeSection === 'STAFF'
+                  ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                  : 'text-slate-600 hover:bg-white/80 hover:text-slate-900'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>Staff Directories</span>
+              </span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 tabular-nums-mono text-[10px] font-bold ${
+                  activeSection === 'STAFF'
+                    ? 'bg-white text-[#0B4DA2]'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {staffAccounts.length}
+              </span>
+            </button>
+          )}
         </nav>
 
         <div className="border-t border-slate-200/70 p-4 space-y-2.5">
@@ -573,13 +705,27 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
               <div className="min-w-0 flex-1">
                 <h1 className="font-display text-sm sm:text-base font-bold leading-snug text-slate-900 truncate">
-                  Master Client Directory
+                  {activeSection === 'STAFF' && isOwnerAdmin
+                    ? 'Staff Master Directories'
+                    : isStaffUser
+                    ? 'Staff Master Directory'
+                    : 'Master Client Directory'}
                 </h1>
                 <p className="hidden sm:block text-xs leading-normal text-slate-500 truncate">
-                  Manage isolated taxpayer directories, client credentials, and workbook vaults.
+                  {activeSection === 'STAFF' && isOwnerAdmin
+                    ? 'Provision separate, isolated master client directories for your staff (not synced with Admin).'
+                    : isStaffUser
+                    ? 'Isolated staff workspace · clients and ledgers here sync across your devices only, separate from Admin.'
+                    : 'Manage isolated taxpayer directories, ledgers, and workbook vaults.'}
                 </p>
                 <p className="sm:hidden text-[11px] font-medium leading-normal text-[#0B4DA2] truncate">
-                  {isCloudSyncMode || isSupabaseMode ? 'NPB Admin · Cloud Sync' : 'NPB Admin Console'}
+                  {isStaffUser
+                    ? isCloudSyncMode
+                      ? 'NPB Staff · Cloud Sync'
+                      : 'NPB Staff Console'
+                    : isCloudSyncMode || isSupabaseMode
+                    ? 'NPB Admin · Cloud Sync'
+                    : 'NPB Admin Console'}
                 </p>
               </div>
             </div>
@@ -590,15 +736,27 @@ export const AdminDashboardPage: React.FC = () => {
                 errorMessage={syncError}
                 onRetry={isSupabaseMode || isCloudSyncMode ? () => void loadMasterData() : undefined}
               />
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(true)}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-3 sm:px-4 text-xs font-semibold leading-normal text-white shadow-2xs hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <FolderPlus className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">New Client</span>
-                <span className="hidden sm:inline">New Client Directory</span>
-              </button>
+              {activeSection === 'STAFF' && isOwnerAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => setShowCreateStaffModal(true)}
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-3 sm:px-4 text-xs font-semibold leading-normal text-white shadow-2xs hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                  <span className="sm:hidden">New Staff</span>
+                  <span className="hidden sm:inline">New Staff Directory</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(true)}
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-3 sm:px-4 text-xs font-semibold leading-normal text-white shadow-2xs hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+                  <span className="sm:hidden">New Client</span>
+                  <span className="hidden sm:inline">New Client Directory</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -626,7 +784,18 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {isCloudSyncMode && pendingLocal.clientCount > 0 && (
+          {isStaffUser && (
+            <div className="flex items-start sm:items-center gap-2.5 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/90 backdrop-blur-md px-4 py-2.5 text-xs leading-normal text-slate-800">
+              <Lock className="h-4 w-4 text-[#0B4DA2] shrink-0 mt-0.5 sm:mt-0" />
+              <span className="break-words">
+                <strong>Separate Staff Master Directory:</strong> Your clients, ledgers, TIN records,
+                and .xlsx storage live in your own isolated space and do <strong>not</strong> sync
+                with or appear in the Firm Owner&apos;s Admin directory.
+              </span>
+            </div>
+          )}
+
+          {isCloudSyncMode && isOwnerAdmin && pendingLocal.clientCount > 0 && activeSection === 'CLIENTS' && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/90 backdrop-blur-md px-4 py-3 text-xs leading-normal text-slate-800">
               <div className="flex items-start sm:items-center gap-2 font-medium min-w-0">
                 <Cloud className="h-4 w-4 text-[#0B4DA2] shrink-0 mt-0.5 sm:mt-0" />
@@ -651,19 +820,157 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {/* Minimalist KPI Cards */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-3.5">
-            <div className="flex flex-col justify-between rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-              <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500">
-                Registered Clients
+          {activeSection === 'STAFF' && isOwnerAdmin ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-md px-4 py-3 text-xs leading-normal text-slate-800">
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+                  <ShieldCheck className="h-4 w-4 text-[#0B4DA2] shrink-0 mt-0.5 sm:mt-0" />
+                  <span className="break-words">
+                    Each Staff account below has its own{' '}
+                    <strong>completely separate Master Client Directory &amp; Cloud Storage</strong>.
+                    Clients created by staff stay inside their workspace and are never synced into
+                    your Admin Master Directory.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateStaffModal(true)}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#18181B] px-3.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                  <span>Create Staff Directory</span>
+                </button>
               </div>
-              <div className="mt-1.5 tabular-nums-mono text-xl sm:text-2xl font-bold leading-tight text-slate-900">
-                {directories.length}
-              </div>
-              <div className="mt-1.5 text-[11px] leading-snug text-slate-500">
-                {directories.filter((d) => d.assignedEmail).length} with active login
+
+              <div className="overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+                {staffAccounts.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
+                    <ShieldCheck className="h-10 w-10 text-slate-300" />
+                    <h3 className="mt-3 font-display text-sm font-semibold leading-snug text-slate-900">
+                      No staff master directories yet
+                    </h3>
+                    <p className="mt-1 max-w-md text-xs leading-normal text-slate-500">
+                      Create a staff username and password so your staff can sign in and manage
+                      their own separate Master Client Directory across devices.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateStaffModal(true)}
+                      className="mt-4 inline-flex h-10 sm:h-9 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
+                    >
+                      <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                      <span>New Staff Directory</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {/* Mobile Staff Cards */}
+                    <div className="divide-y divide-slate-200/70 md:hidden">
+                      {staffAccounts.map((staff) => (
+                        <div key={staff.staffAccountId} className="p-4 space-y-2.5">
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="font-display text-sm font-bold leading-snug text-slate-900 break-words">
+                                {staff.fullName}
+                              </div>
+                              <div className="mt-0.5 font-mono text-xs text-[#0B4DA2] break-all">
+                                {staff.username}
+                              </div>
+                            </div>
+                            <span
+                              className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold shrink-0 ${
+                                staff.status === 'active'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              {staff.status === 'active' ? 'Active' : 'Revoked'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Separate Master Directory · Not synced with Admin
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openManageStaffModal(staff)}
+                            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                            <span>Manage Access / Reset Password</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Desktop Staff Table */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200/80 bg-[#F4F8FD]/90 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                            <th className="px-4 py-3">Staff Name</th>
+                            <th className="px-3 py-3">Login Username</th>
+                            <th className="px-3 py-3">Workspace Isolation</th>
+                            <th className="px-3 py-3">Status</th>
+                            <th className="px-4 py-3 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/70">
+                          {staffAccounts.map((staff) => (
+                            <tr key={staff.staffAccountId} className="hover:bg-[#F5F9FE]/80 transition-colors">
+                              <td className="px-4 py-3.5 font-display font-bold text-slate-900">
+                                {staff.fullName}
+                              </td>
+                              <td className="px-3 py-3.5 font-mono text-xs font-medium text-[#0B4DA2]">
+                                {staff.username}
+                              </td>
+                              <td className="px-3 py-3.5 text-xs text-slate-600">
+                                Separate Master Directory · Not synced with Admin
+                              </td>
+                              <td className="px-3 py-3.5 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                    staff.status === 'active'
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : 'bg-rose-50 text-rose-700'
+                                  }`}
+                                >
+                                  {staff.status === 'active' ? 'Active' : 'Revoked'}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openManageStaffModal(staff)}
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <KeyRound className="h-3 w-3 shrink-0" />
+                                  <span>Manage / Reset Password</span>
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
+          ) : (
+            <>
+              {/* Minimalist KPI Cards */}
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-3.5">
+                <div className="flex flex-col justify-between rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500">
+                    Registered Clients
+                  </div>
+                  <div className="mt-1.5 tabular-nums-mono text-xl sm:text-2xl font-bold leading-tight text-slate-900">
+                    {directories.length}
+                  </div>
+                  <div className="mt-1.5 text-[11px] leading-snug text-slate-500">
+                    {isStaffUser ? 'Isolated staff directory' : 'Active taxpayer directories'}
+                  </div>
+                </div>
 
             <div className="flex flex-col justify-between rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl p-3.5 sm:p-4 shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
               <div className="text-[11px] font-semibold uppercase tracking-wide leading-snug text-slate-500">
@@ -810,28 +1117,6 @@ export const AdminDashboardPage: React.FC = () => {
                             <span aria-hidden="true"> · </span>
                             RDO: <span className="font-medium text-slate-800">{dir.rdoCode || '—'}</span>
                           </div>
-                          <div className="flex items-center justify-between gap-2">
-                            {dir.assignedEmail ? (
-                              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-700 break-all">
-                                <ShieldCheck className="h-3.5 w-3.5 text-[#0B4DA2] shrink-0" />
-                                <span>{dir.assignedEmail}</span>
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCredTarget(dir);
-                                  setCredEmail('');
-                                  setCredPassword('');
-                                  setShowCredPassword(false);
-                                }}
-                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold leading-normal text-amber-900 hover:bg-amber-100 cursor-pointer"
-                              >
-                                <KeyRound className="h-3 w-3 shrink-0" />
-                                <span>Assign Login</span>
-                              </button>
-                            )}
-                          </div>
                         </div>
 
                         <div className="rounded-xl bg-[#F4F8FD]/90 px-3 py-2">
@@ -870,20 +1155,6 @@ export const AdminDashboardPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setCredTarget(dir);
-                              setCredEmail(dir.assignedEmail ?? '');
-                              setCredPassword('');
-                              setShowCredPassword(false);
-                            }}
-                            aria-label="Update client login credentials"
-                            title="Update client login credentials"
-                            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
-                          >
-                            <KeyRound className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
                             onClick={() => setDeleteTarget(dir)}
                             aria-label="Delete client directory"
                             title="Delete client directory"
@@ -905,7 +1176,6 @@ export const AdminDashboardPage: React.FC = () => {
                         <th className="px-4 py-3">Company / Trade Name</th>
                         <th className="px-3 py-3">TIN &amp; RDO</th>
                         <th className="px-3 py-3">Classification</th>
-                        <th className="px-3 py-3">Assigned Client Login</th>
                         <th className="px-3 py-3">Vault Storage</th>
                         <th className="px-4 py-3 text-right">Actions</th>
                       </tr>
@@ -946,28 +1216,6 @@ export const AdminDashboardPage: React.FC = () => {
                                 {dir.taxClassification === 'VAT' ? 'VAT (12%)' : 'NON-VAT'}
                               </span>
                             </td>
-                            <td className="px-3 py-3.5 max-w-[240px]">
-                              {dir.assignedEmail ? (
-                                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] leading-normal text-slate-700 break-all">
-                                  <ShieldCheck className="h-3.5 w-3.5 text-[#0B4DA2] shrink-0" />
-                                  <span>{dir.assignedEmail}</span>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setCredTarget(dir);
-                                    setCredEmail('');
-                                    setCredPassword('');
-                                    setShowCredPassword(false);
-                                  }}
-                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold leading-normal text-amber-900 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
-                                >
-                                  <KeyRound className="h-3 w-3 shrink-0" />
-                                  <span>Assign Login</span>
-                                </button>
-                              )}
-                            </td>
                             <td className="px-3 py-3.5 min-w-[160px]">
                               <div className="flex justify-between gap-2 font-mono text-[11px] leading-normal text-slate-700">
                                 <span>{formatFileSize(usage.bytes)}</span>
@@ -1004,20 +1252,6 @@ export const AdminDashboardPage: React.FC = () => {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setCredTarget(dir);
-                                    setCredEmail(dir.assignedEmail ?? '');
-                                    setCredPassword('');
-                                    setShowCredPassword(false);
-                                  }}
-                                  title="Update client username or change password"
-                                  aria-label="Update client credentials"
-                                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
-                                >
-                                  <KeyRound className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
                                   onClick={() => setDeleteTarget(dir)}
                                   title="Delete client directory"
                                   aria-label="Delete client directory"
@@ -1036,28 +1270,63 @@ export const AdminDashboardPage: React.FC = () => {
               </>
             )}
           </div>
+            </>
+          )}
 
         </main>
       </div>
 
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
-        aria-label="Admin mobile navigation"
+        aria-label="Directory mobile navigation"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-xl px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
       >
-        <div className="grid grid-cols-3 gap-1">
-          <div className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[#E7F0FC] px-1 py-1 text-[11px] font-semibold leading-tight text-[#0B4DA2]">
+        <div className={`grid gap-1 ${isOwnerAdmin ? 'grid-cols-4' : 'grid-cols-3'}`}>
+          <button
+            type="button"
+            onClick={() => setActiveSection('CLIENTS')}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight cursor-pointer ${
+              activeSection === 'CLIENTS'
+                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
             <Users className="h-4 w-4 shrink-0" />
             <span className="whitespace-nowrap">Clients ({directories.length})</span>
-          </div>
+          </button>
+
+          {isOwnerAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveSection('STAFF')}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight cursor-pointer ${
+                activeSection === 'STAFF'
+                  ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <span className="whitespace-nowrap">Staff ({staffAccounts.length})</span>
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={() => setShowCreateModal(true)}
+            onClick={() =>
+              activeSection === 'STAFF' && isOwnerAdmin
+                ? setShowCreateStaffModal(true)
+                : setShowCreateModal(true)
+            }
             className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
-            <FolderPlus className="h-4 w-4 shrink-0 text-[#0B4DA2]" />
-            <span className="whitespace-nowrap">New Client</span>
+            {activeSection === 'STAFF' && isOwnerAdmin ? (
+              <UserPlus className="h-4 w-4 shrink-0 text-[#0B4DA2]" />
+            ) : (
+              <FolderPlus className="h-4 w-4 shrink-0 text-[#0B4DA2]" />
+            )}
+            <span className="whitespace-nowrap">
+              {activeSection === 'STAFF' && isOwnerAdmin ? 'New Staff' : 'New Client'}
+            </span>
           </button>
 
           <button
@@ -1088,7 +1357,7 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 pb-3">
               <div className="min-w-0 flex-1">
                 <div className="font-display text-sm font-bold leading-snug text-slate-900">
-                  Admin Account &amp; Sync
+                  {isStaffUser ? 'Staff Account & Sync' : 'Admin Account & Sync'}
                 </div>
                 <div className="mt-0.5 text-xs leading-normal text-slate-600 break-all">
                   {user?.email}
@@ -1228,62 +1497,6 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#BBD6F2] bg-[#EBF3FC]/70 p-3.5 space-y-3">
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={assignLogin}
-                    onChange={(e) => setAssignLogin(e.target.checked)}
-                    className="rounded border-slate-300 text-[#0B4DA2] focus:ring-[#0B4DA2]"
-                  />
-                  Assign Client Portal Login Credentials Now
-                </label>
-
-                {assignLogin && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold leading-normal text-slate-700">
-                        Username *
-                      </label>
-                      <input
-                        type="text"
-                        required={assignLogin}
-                        autoComplete="username"
-                        value={newEmail}
-                        onChange={(e) => setNewEmail(e.target.value)}
-                        placeholder="client_username"
-                        className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold leading-normal text-slate-700">
-                        Initial Password *
-                      </label>
-                      <div className="relative mt-1">
-                        <input
-                          type={showNewPassword ? 'text' : 'password'}
-                          required={assignLogin}
-                          minLength={8}
-                          autoComplete="new-password"
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder="Min 8 characters"
-                          className="w-full rounded-xl border border-slate-300 bg-white py-1.5 pl-2.5 pr-8 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowNewPassword((v) => !v)}
-                          aria-label={showNewPassword ? 'Hide password' : 'Show password'}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
-                        >
-                          {showNewPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
               <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1298,86 +1511,6 @@ export const AdminDashboardPage: React.FC = () => {
                   className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
                 >
                   {creating ? 'Creating...' : 'Create Client Directory'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Assign / Update Login Credentials Modal */}
-      {credTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-[24px] border-2 border-white bg-white p-6 shadow-2xl">
-            <h3 className="font-display text-base font-bold leading-snug text-slate-900">
-              Client Portal Credentials
-            </h3>
-            <p className="mt-1 text-xs leading-normal text-slate-500 break-words">
-              Assign or update Central Cloud Sync login access strictly scoped to{' '}
-              <strong>{credTarget.companyName}</strong>.
-            </p>
-            <form onSubmit={handleAssignCredsSubmit} className="mt-4 space-y-3">
-              <div>
-                <label className="block text-xs font-semibold leading-normal text-slate-700">
-                  Username
-                </label>
-                <input
-                  type="text"
-                  required
-                  autoComplete="username"
-                  value={credEmail}
-                  onChange={(e) => setCredEmail(e.target.value)}
-                  placeholder="Enter client username..."
-                  className="mt-1 h-10 sm:h-9 w-full rounded-xl border border-slate-300 px-3 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold leading-normal text-slate-700">
-                  {credTarget.assignedEmail ? 'Change Password' : 'Password'}
-                </label>
-                <div className="relative mt-1">
-                  <input
-                    type={showCredPassword ? 'text' : 'password'}
-                    required={
-                      !credTarget.assignedEmail ||
-                      credEmail.trim().toLowerCase() !== credTarget.assignedEmail.toLowerCase()
-                    }
-                    minLength={credPassword ? 8 : undefined}
-                    autoComplete="new-password"
-                    value={credPassword}
-                    onChange={(e) => setCredPassword(e.target.value)}
-                    placeholder={
-                      credTarget.assignedEmail &&
-                      credEmail.trim().toLowerCase() === credTarget.assignedEmail.toLowerCase()
-                        ? 'Enter new password (leave blank to keep)...'
-                        : 'Minimum 8 characters...'
-                    }
-                    className="h-10 sm:h-9 w-full rounded-xl border border-slate-300 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowCredPassword((v) => !v)}
-                    aria-label={showCredPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
-                  >
-                    {showCredPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setCredTarget(null)}
-                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl border border-slate-300 px-3.5 text-xs font-medium leading-normal text-slate-700 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingCred}
-                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
-                >
-                  {savingCred ? 'Saving...' : 'Save Credentials'}
                 </button>
               </div>
             </form>
@@ -1526,6 +1659,221 @@ export const AdminDashboardPage: React.FC = () => {
           onClose={() => setShowChangePassword(false)}
           onSuccess={(msg) => showToast(msg)}
         />
+      )}
+
+      {/* Create Staff Master Directory Modal (Owner only) */}
+      {showCreateStaffModal && isOwnerAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-[24px] border-2 border-white bg-white/95 backdrop-blur-xl p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Create Staff Master Directory
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateStaffModal(false)}
+                aria-label="Close create staff modal"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateStaffDirectory} className="mt-4 space-y-3.5">
+              <div className="rounded-xl border border-[#BBD6F2] bg-[#EBF3FC]/75 px-3 py-2 text-[11px] leading-snug text-slate-700">
+                This creates an <strong>isolated Staff Master Directory</strong> with its own
+                separate cloud storage. Data encoded by this staff login will{' '}
+                <strong>not</strong> sync into your Admin Master Directory.
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Staff Name / Label *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={staffFullName}
+                  onChange={(e) => setStaffFullName(e.target.value)}
+                  placeholder="e.g. Maria Santos · Tax Staff"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Login Username *
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={staffUsername}
+                  onChange={(e) => setStaffUsername(e.target.value)}
+                  placeholder="e.g. maria.npbstaff"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Password (min 8 characters) *
+                </label>
+                <div className="relative mt-1">
+                  <input
+                    type={showStaffPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={staffPassword}
+                    onChange={(e) => setStaffPassword(e.target.value)}
+                    placeholder="Enter staff password..."
+                    className="w-full rounded-xl border border-slate-300 pl-3 pr-9 py-2 text-xs text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowStaffPassword((v) => !v)}
+                    aria-label={showStaffPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showStaffPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateStaffModal(false)}
+                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl border border-slate-300 px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingStaff}
+                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                >
+                  {creatingStaff ? 'Creating...' : 'Create Staff Directory'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manage Staff Master Directory Modal (Owner only) */}
+      {staffEditTarget && isOwnerAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-[24px] border-2 border-white bg-white/95 backdrop-blur-xl p-6 shadow-2xl max-h-[92vh] overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  Manage Staff Directory
+                </h3>
+                <p className="text-[11px] font-mono text-[#0B4DA2] truncate">
+                  {staffEditTarget.username}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStaffEditTarget(null)}
+                aria-label="Close manage staff dialog"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Staff Name / Label
+                </label>
+                <input
+                  type="text"
+                  value={staffEditName}
+                  onChange={(e) => setStaffEditName(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  {staffEditTarget.status === 'revoked'
+                    ? 'New Password to Reactivate (min 8 chars)'
+                    : 'Reset Password (optional, min 8 chars)'}
+                </label>
+                <div className="relative mt-1">
+                  <input
+                    type={showStaffEditPassword ? 'text' : 'password'}
+                    value={staffEditPassword}
+                    onChange={(e) => setStaffEditPassword(e.target.value)}
+                    placeholder={
+                      staffEditTarget.status === 'revoked'
+                        ? 'Enter new password to reactivate...'
+                        : 'Leave blank to keep current password'
+                    }
+                    className="w-full rounded-xl border border-slate-300 pl-3 pr-9 py-2 text-xs text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowStaffEditPassword((v) => !v)}
+                    aria-label={showStaffEditPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showStaffEditPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
+                {staffEditTarget.status === 'active' ? (
+                  <button
+                    type="button"
+                    disabled={savingStaffEdit}
+                    onClick={() => void handleUpdateStaffAccount('revoke')}
+                    className="inline-flex h-9 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-60"
+                  >
+                    Revoke Access
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingStaffEdit}
+                    onClick={() => void handleUpdateStaffAccount('reactivate')}
+                    className="inline-flex h-9 items-center justify-center rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingStaffEdit ? 'Saving...' : 'Reactivate Staff Login'}
+                  </button>
+                )}
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setStaffEditTarget(null)}
+                    className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-300 px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  {staffEditTarget.status === 'active' && (
+                    <button
+                      type="button"
+                      disabled={savingStaffEdit}
+                      onClick={() => void handleUpdateStaffAccount('save')}
+                      className="inline-flex h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                    >
+                      {savingStaffEdit ? 'Saving...' : 'Save Changes'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && (

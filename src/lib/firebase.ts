@@ -53,7 +53,7 @@ const firebaseConfig = {
   appId: envStr(import.meta.env.VITE_FIREBASE_APP_ID) || defaultFirebaseConfig.appId || '',
   firestoreDatabaseId:
     envStr(import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) ||
-    defaultFirebaseConfig.firestoreDatabaseId ||
+    (defaultFirebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
     '',
 };
 

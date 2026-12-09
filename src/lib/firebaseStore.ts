@@ -38,8 +38,10 @@ import { readLocalVaultBlob } from '@/lib/vaultService';
 import { stripControlChars } from '@/lib/validation';
 import type {
   ClientDirectory,
+  StaffDirectoryAccount,
   TaxClassification,
   UserProfile,
+  UserRole,
   VaultEntryScope,
   VaultXlsxFile,
 } from '@/types/portal';
@@ -107,7 +109,7 @@ function isValidStoredCloudSession(raw: unknown): raw is CloudSession {
       obj.user &&
       typeof obj.user.id === 'string' &&
       typeof obj.user.email === 'string' &&
-      (obj.user.role === 'admin' || obj.user.role === 'client')
+      (obj.user.role === 'admin' || obj.user.role === 'staff' || obj.user.role === 'client')
   );
 }
 
@@ -233,6 +235,25 @@ function clampNumOrNull(val: unknown): number | null {
   const n = Number(val);
   if (!Number.isFinite(n)) return null;
   return Math.max(-1e12, Math.min(1e12, n));
+}
+
+function mapUserRole(raw: unknown): UserRole {
+  if (raw === 'admin') return 'admin';
+  if (raw === 'staff') return 'staff';
+  return 'client';
+}
+
+function mapStaffAccountDoc(id: string, data: DocumentData): StaffDirectoryAccount {
+  return {
+    id,
+    staffAccountId: String(data.staffAccountId ?? id),
+    username: String(data.username ?? ''),
+    fullName: String(data.fullName ?? ''),
+    staffSpaceId: String(data.staffSpaceId ?? ''),
+    status: data.status === 'revoked' ? 'revoked' : 'active',
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
 }
 
 function mapDirectoryDoc(id: string, data: DocumentData): ClientDirectory {
@@ -656,7 +677,7 @@ export async function signInCentralCloud(
     id: accountId,
     email: String(data.username ?? normalized),
     fullName: String(data.fullName ?? normalized),
-    role: data.role === 'admin' ? 'admin' : 'client',
+    role: mapUserRole(data.role),
     clientDirectoryId: decryptedSecrets.clientDirectoryId ?? (data.clientDirectoryId ? String(data.clientDirectoryId) : null),
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
@@ -721,7 +742,7 @@ export async function restoreCentralCloudSession(): Promise<UserProfile | null> 
       ...stored.user,
       email: String(data.username ?? stored.user.email),
       fullName: String(data.fullName ?? stored.user.fullName),
-      role: data.role === 'admin' ? 'admin' : 'client',
+      role: mapUserRole(data.role),
       clientDirectoryId: data.clientDirectoryId
         ? String(data.clientDirectoryId)
         : stored.user.clientDirectoryId,
@@ -1028,6 +1049,314 @@ async function upsertClientPortalAccountCloud(params: {
 }
 
 // ----------------------------------------------------------------------------
+// Isolated Staff Master Directory Accounts (Admin-only management)
+// ----------------------------------------------------------------------------
+
+export function subscribeStaffAccountsCloud(
+  ownerUser: UserProfile,
+  onData: (accounts: StaffDirectoryAccount[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const session = requireActiveCloudSession();
+  if (ownerUser.role !== 'admin' || session.user.role !== 'admin') {
+    onData([]);
+    return () => undefined;
+  }
+  const path = `cloudSpaces/${session.spaceId}/staffAccounts`;
+  const q = query(collection(db, path), where('spaceId', '==', session.spaceId), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => mapStaffAccountDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onData(sorted);
+    },
+    (err) => {
+      reportSnapshotError(err, OperationType.LIST, path, onError);
+    }
+  );
+}
+
+export async function listStaffAccountsCloud(): Promise<StaffDirectoryAccount[]> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    throw new Error('Firm administrator authorization required.');
+  }
+  const path = `cloudSpaces/${session.spaceId}/staffAccounts`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('spaceId', '==', session.spaceId), limit(200))
+    );
+    return snap.docs
+      .map((d) => mapStaffAccountDoc(d.id, d.data()))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createStaffMasterDirectoryCloud(params: {
+  username: string;
+  fullName: string;
+  password: string;
+}): Promise<StaffDirectoryAccount> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin' || !session.adminPrivateKeyB64) {
+    throw new Error('Firm administrator authorization required.');
+  }
+
+  const cleanUsername = clampStr(normalizeAccountUsername(params.username), 160);
+  const cleanFullName = clampStr(params.fullName, 200);
+  if (!cleanUsername || cleanUsername.length < 2) {
+    throw new Error('Enter a valid staff username (at least 2 characters).');
+  }
+  if (!cleanFullName) {
+    throw new Error('Staff full name or label is required.');
+  }
+  if (!params.password || params.password.length < 8) {
+    throw new Error('Staff password must be at least 8 characters.');
+  }
+
+  const staffAccountId = await computePortalAccountId(cleanUsername);
+  if (staffAccountId === BOOTSTRAPPED_ADMIN_ACCOUNT_ID) {
+    throw new Error('That username is reserved for the firm owner account.');
+  }
+
+  const portalRef = doc(db, 'portalAccounts', staffAccountId);
+  const portalPath = `portalAccounts/${staffAccountId}`;
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(portalRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, portalPath);
+  }
+  if (existingSnap.exists()) {
+    throw new Error(`Username "${cleanUsername}" is already registered.`);
+  }
+
+  let staffSpaceId = `cs_${randomHex(32)}`;
+  while (staffSpaceId === session.spaceId) {
+    staffSpaceId = `cs_${randomHex(32)}`;
+  }
+
+  const editSecret = randomHex(32);
+  const editCommitHash = await sha256Hex(editSecret);
+  const adminEncryptedSecret = await encryptWithAdminPublicKey(
+    session.adminPublicKeyB64,
+    editSecret
+  );
+  const { hash: passwordHash, salt: passwordSalt } = await hashPassword(params.password);
+  const wrapped = await encryptSecretWithPassword(
+    JSON.stringify({
+      spaceId: staffSpaceId,
+      clientDirectoryId: null,
+      editSecret,
+    } satisfies WrappedAccountSecrets),
+    params.password
+  );
+
+  // 1. Provision an isolated cloudSpace exclusively for this staff member's Master Directory
+  const staffSpacePath = `cloudSpaces/${staffSpaceId}`;
+  try {
+    await setDoc(doc(db, 'cloudSpaces', staffSpaceId), {
+      spaceId: staffSpaceId,
+      name: clampStr(`${cleanFullName} Staff Master Directory`, 200),
+      adminPublicKeyB64: session.adminPublicKeyB64,
+      adminAccountId: staffAccountId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, staffSpacePath);
+  }
+
+  // 2. Create the staff login account pointing strictly to their isolated staffSpaceId
+  try {
+    await setDoc(portalRef, {
+      accountId: staffAccountId,
+      username: cleanUsername,
+      fullName: cleanFullName,
+      role: 'staff',
+      status: 'active',
+      clientDirectoryId: null,
+      spaceId: staffSpaceId,
+      passwordHash,
+      passwordSalt,
+      wrapSalt: wrapped.wrapSalt,
+      wrappedIv: wrapped.wrappedIv,
+      wrappedVaultKey: wrapped.wrappedVaultKey,
+      editCommitHash,
+      adminEncryptedSecret,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, portalPath);
+  }
+
+  // 3. Record staff account metadata inside the Firm Owner's private staffAccounts index
+  const indexPath = `cloudSpaces/${session.spaceId}/staffAccounts/${staffAccountId}`;
+  try {
+    await setDoc(doc(db, 'cloudSpaces', session.spaceId, 'staffAccounts', staffAccountId), {
+      spaceId: session.spaceId,
+      staffAccountId,
+      username: cleanUsername,
+      fullName: cleanFullName,
+      staffSpaceId,
+      status: 'active',
+      createdBy: session.accountId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, indexPath);
+  }
+
+  const nowIso = new Date().toISOString();
+  return {
+    id: staffAccountId,
+    staffAccountId,
+    username: cleanUsername,
+    fullName: cleanFullName,
+    staffSpaceId,
+    status: 'active',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function updateStaffMasterDirectoryCloud(params: {
+  staffAccountId: string;
+  fullName?: string;
+  status?: 'active' | 'revoked';
+  newPassword?: string;
+}): Promise<StaffDirectoryAccount> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin' || !session.adminPrivateKeyB64) {
+    throw new Error('Firm administrator authorization required.');
+  }
+
+  const cleanStaffId = clampStr(params.staffAccountId, 128);
+  const indexRef = doc(db, 'cloudSpaces', session.spaceId, 'staffAccounts', cleanStaffId);
+  const indexPath = `cloudSpaces/${session.spaceId}/staffAccounts/${cleanStaffId}`;
+  const portalRef = doc(db, 'portalAccounts', cleanStaffId);
+  const portalPath = `portalAccounts/${cleanStaffId}`;
+
+  let indexSnap;
+  let portalSnap;
+  try {
+    [indexSnap, portalSnap] = await Promise.all([getDoc(indexRef), getDoc(portalRef)]);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, indexPath);
+  }
+
+  if (!indexSnap.exists() || !portalSnap.exists()) {
+    throw new Error('Staff directory account was not found.');
+  }
+
+  const indexData = indexSnap.data();
+  const portalData = portalSnap.data();
+  if (portalData.role !== 'staff') {
+    throw new Error('Target account is not a staff directory account.');
+  }
+
+  const staffSpaceId = String(indexData.staffSpaceId ?? portalData.spaceId ?? '');
+  const nextStatus: 'active' | 'revoked' =
+    params.status ?? (indexData.status === 'revoked' ? 'revoked' : 'active');
+  const nextFullName =
+    params.fullName !== undefined
+      ? clampStr(params.fullName, 200) || String(indexData.fullName ?? '')
+      : String(indexData.fullName ?? '');
+
+  if (nextStatus === 'active' && params.newPassword !== undefined && params.newPassword.length < 8) {
+    throw new Error('New password must be at least 8 characters.');
+  }
+  if (nextStatus === 'active' && indexData.status === 'revoked' && !params.newPassword) {
+    throw new Error('Enter a new password (at least 8 characters) to reactivate this staff login.');
+  }
+
+  const needsPortalUpdate =
+    nextStatus === 'revoked' || Boolean(params.newPassword && params.newPassword.length >= 8);
+
+  if (needsPortalUpdate) {
+    const prevSecret = await decryptWithAdminPrivateKey(
+      session.adminPrivateKeyB64,
+      String(portalData.adminEncryptedSecret ?? '')
+    );
+    const nextSecret = randomHex(32);
+    const nextCommitHash = await sha256Hex(nextSecret);
+    const nextAdminEnc = await encryptWithAdminPublicKey(session.adminPublicKeyB64, nextSecret);
+
+    if (nextStatus === 'revoked') {
+      try {
+        await updateDoc(portalRef, {
+          fullName: nextFullName,
+          status: 'revoked',
+          wrapSalt: 'REVOKED',
+          wrappedIv: 'REVOKED',
+          wrappedVaultKey: 'REVOKED',
+          lastProofReveal: prevSecret,
+          editCommitHash: nextCommitHash,
+          adminEncryptedSecret: nextAdminEnc,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, portalPath);
+      }
+    } else if (params.newPassword) {
+      const { hash: passwordHash, salt: passwordSalt } = await hashPassword(params.newPassword);
+      const wrapped = await encryptSecretWithPassword(
+        JSON.stringify({
+          spaceId: staffSpaceId,
+          clientDirectoryId: null,
+          editSecret: nextSecret,
+        } satisfies WrappedAccountSecrets),
+        params.newPassword
+      );
+      try {
+        await updateDoc(portalRef, {
+          fullName: nextFullName,
+          status: 'active',
+          passwordHash,
+          passwordSalt,
+          wrapSalt: wrapped.wrapSalt,
+          wrappedIv: wrapped.wrappedIv,
+          wrappedVaultKey: wrapped.wrappedVaultKey,
+          lastProofReveal: prevSecret,
+          editCommitHash: nextCommitHash,
+          adminEncryptedSecret: nextAdminEnc,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, portalPath);
+      }
+    }
+  }
+
+  try {
+    await updateDoc(indexRef, {
+      fullName: nextFullName,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, indexPath);
+  }
+
+  return {
+    id: cleanStaffId,
+    staffAccountId: cleanStaffId,
+    username: String(indexData.username ?? ''),
+    fullName: nextFullName,
+    staffSpaceId,
+    status: nextStatus,
+    createdAt: toIsoString(indexData.createdAt),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+// ----------------------------------------------------------------------------
 // Local-to-Cloud One-Time & Manual Sync Migration
 // ----------------------------------------------------------------------------
 
@@ -1318,7 +1647,7 @@ export async function listClientDirectoriesCloud(
   const session = requireActiveCloudSession();
   const path = `cloudSpaces/${session.spaceId}/clientDirectories`;
   try {
-    if (sessionUser.role !== 'admin') {
+    if (sessionUser.role !== 'admin' && sessionUser.role !== 'staff') {
       if (!sessionUser.clientDirectoryId) return [];
       const single = await getClientDirectoryByIdCloud(sessionUser.clientDirectoryId);
       return single ? [single] : [];
@@ -1339,7 +1668,7 @@ export function subscribeClientDirectoriesCloud(
   onError?: (error: Error) => void
 ): Unsubscribe {
   const session = requireActiveCloudSession();
-  if (sessionUser.role !== 'admin') {
+  if (sessionUser.role !== 'admin' && sessionUser.role !== 'staff') {
     if (!sessionUser.clientDirectoryId) {
       onData([]);
       return () => undefined;
@@ -1517,8 +1846,8 @@ export async function updateClientDirectoryCloud(params: {
   taxClassification: TaxClassification;
 }): Promise<ClientDirectory> {
   const session = requireActiveCloudSession();
-  if (session.user.role !== 'admin') {
-    throw new Error('Administrator authorization required.');
+  if (session.user.role !== 'admin' && session.user.role !== 'staff') {
+    throw new Error('Directory manager authorization required.');
   }
   const cleanId = sanitizeDocId(params.clientDirectoryId);
   const cleanCompany = clampStr(params.companyName, 200).toUpperCase();

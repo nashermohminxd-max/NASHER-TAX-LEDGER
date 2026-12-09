@@ -2,8 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Check,
-  ClipboardCopy,
-  Download,
   FileSpreadsheet,
   Layers,
   Loader2,
@@ -20,7 +18,7 @@ import {
   type FilingMonth,
 } from '../utils/taxEngine';
 
-export type ExportFormat = 'XLSX' | 'CSV' | 'COPY_SHEETS';
+export type ExportFormat = 'XLSX';
 export type ExportLedgerScope = 'CONSOLIDATED' | 'SALES' | 'PURCHASES';
 
 export interface ExportClientOption {
@@ -86,9 +84,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
   const resolvedDefaultScope: ExportLedgerScope =
     initialScope ?? (initialFormat === 'XLSX' ? 'CONSOLIDATED' : initialMode);
 
-  const [format, setFormat] = useState<ExportFormat>(
-    resolvedDefaultScope === 'CONSOLIDATED' ? 'XLSX' : initialFormat
-  );
+  const [format, setFormat] = useState<ExportFormat>('XLSX');
   const [exportScope, setExportScope] = useState<ExportLedgerScope>(resolvedDefaultScope);
   const [yearFilter, setYearFilter] = useState<string>(activeYearCover);
   const [allMonthsMode, setAllMonthsMode] = useState<boolean>(activeMonthCover === 'ALL');
@@ -107,7 +103,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
     const nextScope: ExportLedgerScope =
       initialScope ?? (initialFormat === 'XLSX' ? 'CONSOLIDATED' : initialMode);
     setExportScope(nextScope);
-    setFormat(nextScope === 'CONSOLIDATED' ? 'XLSX' : initialFormat);
+    setFormat('XLSX');
     setYearFilter(activeYearCover);
 
     if (initialQuarter) {
@@ -278,17 +274,11 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
 
   const handleSelectFormat = (nextFormat: ExportFormat) => {
     setFormat(nextFormat);
-    if (nextFormat !== 'XLSX' && exportScope === 'CONSOLIDATED') {
-      setExportScope('SALES');
-    }
   };
 
-  const fileExtension = format === 'XLSX' ? 'xlsx' : format === 'CSV' ? 'csv' : null;
   const scopeFilenamePart =
     exportScope === 'CONSOLIDATED' ? 'SALES_AND_PURCHASES' : exportScope;
-  const previewFilename = fileExtension
-    ? `${clientSlug ? `${clientSlug}_` : ''}FORMAT_FOR_FILING_${scopeFilenamePart}_${periodSummary.tag}.${fileExtension}`
-    : null;
+  const previewFilename = `${clientSlug ? `${clientSlug}_` : ''}FORMAT_FOR_FILING_${scopeFilenamePart}_${periodSummary.tag}.xlsx`;
 
   const handleSubmit = async () => {
     if (matchingTotalRowsCount === 0 || loadingClientData) return;
@@ -359,7 +349,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
               <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                 Export Format
               </label>
-              <div className="grid h-10 sm:h-9 grid-cols-3 rounded-xl border border-slate-200 bg-[#F4F8FD] p-0.5">
+              <div className="grid h-10 sm:h-9 grid-cols-1 rounded-xl border border-slate-200 bg-[#F4F8FD] p-0.5">
                 <button
                   type="button"
                   onClick={() => handleSelectFormat('XLSX')}
@@ -370,28 +360,6 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                   }`}
                 >
                   .xlsx Sheets
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectFormat('CSV')}
-                  className={`inline-flex h-full items-center justify-center rounded-lg px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
-                    format === 'CSV'
-                      ? 'bg-[#18181B] text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  .csv Filing
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectFormat('COPY_SHEETS')}
-                  className={`inline-flex h-full items-center justify-center rounded-lg px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
-                    format === 'COPY_SHEETS'
-                      ? 'bg-[#18181B] text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Copy Table
                 </button>
               </div>
             </div>
@@ -684,24 +652,14 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
             <button
               type="button"
               disabled={matchingTotalRowsCount === 0 || loadingClientData}
-              onClick={handleSubmit}
+              onClick={() => void handleSubmit()}
               className="inline-flex h-10 sm:h-9 w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap cursor-pointer"
             >
-              {format === 'XLSX' ? (
-                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
-              ) : format === 'CSV' ? (
-                <Download className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <ClipboardCopy className="h-3.5 w-3.5 shrink-0" />
-              )}
+              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
               <span>
-                {format === 'XLSX'
-                  ? exportScope === 'CONSOLIDATED'
-                    ? `Export Consolidated .xlsx (${matchingTotalRowsCount})`
-                    : `Export .xlsx (${matchingTotalRowsCount})`
-                  : format === 'CSV'
-                  ? `Export .csv (${matchingTotalRowsCount})`
-                  : `Copy for Sheets (${matchingTotalRowsCount})`}
+                {exportScope === 'CONSOLIDATED'
+                  ? `Export Consolidated .xlsx (${matchingTotalRowsCount})`
+                  : `Export .xlsx (${matchingTotalRowsCount})`}
               </span>
             </button>
           </div>

@@ -60,6 +60,15 @@ export const assignCredentialsSchema = z.object({
   password: z.string().max(256).optional(),
 });
 
+export const staffDirectoryCreateSchema = z.object({
+  username: safeString(160).refine((s) => s.length >= 2, 'Enter a valid staff username (at least 2 characters).'),
+  fullName: safeString(200).refine((s) => s.length >= 1, 'Staff name is required.'),
+  password: z
+    .string()
+    .min(8, 'Staff password must be at least 8 characters.')
+    .max(256, 'Password exceeds maximum length.'),
+});
+
 const finiteAmountOrNull = z
   .number()
   .finite()

@@ -15,6 +15,7 @@ import {
   changeOwnPasswordCentralCloud,
   clearLedgerRowsPeriodCloud,
   createClientDirectoryCloud,
+  createStaffMasterDirectoryCloud,
   deleteClientDirectoryCloud,
   deleteLedgerRowCloud,
   deleteVaultFileCloud,
@@ -24,11 +25,13 @@ import {
   getClientDirectoryByIdCloud,
   isCentralCloudSessionActive,
   listClientDirectoriesCloud,
+  listStaffAccountsCloud,
   listVaultFilesCloud,
   loadClientLedgerBundleCloud,
   sanitizeDocId,
   updateClientDirectoryCloud,
   updateLedgerAuditStatusCloud,
+  updateStaffMasterDirectoryCloud,
   uploadVaultFileChunksCloud,
   upsertLedgerRowsCloud,
   upsertVaultFileCloud,
@@ -39,6 +42,7 @@ import {
   clientDirectoryInputSchema,
   clientDirectoryUpdateSchema,
   ledgerRowSchema,
+  staffDirectoryCreateSchema,
   stripControlChars,
   vaultMetadataInputSchema,
 } from '@/lib/validation';
@@ -54,6 +58,7 @@ import {
 import type {
   ClientDirectory,
   ClientWorkspacePrefs,
+  StaffDirectoryAccount,
   TaxClassification,
   UserProfile,
   UserRole,
@@ -94,6 +99,7 @@ interface StoredPreviewUser {
   email: string;
   fullName: string;
   role: UserRole;
+  status?: 'active' | 'revoked';
   clientDirectoryId: string | null;
   passwordHash: string;
   passwordSalt: string;
@@ -105,6 +111,7 @@ interface DirectoryMetaExtension {
   tradeName: string;
   taxClassification: TaxClassification;
   storageQuotaBytes: number;
+  ownerAccountId?: string;
 }
 
 const DEFAULT_QUOTA_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
@@ -176,7 +183,7 @@ function mapUserProfileFromDb(row: Record<string, unknown>): UserProfile {
     id: String(row.id),
     email: String(row.email ?? ''),
     fullName: String(row.full_name ?? ''),
-    role: row.role === 'admin' ? 'admin' : 'client',
+    role: row.role === 'admin' ? 'admin' : row.role === 'staff' ? 'staff' : 'client',
     clientDirectoryId: row.client_directory_id ? String(row.client_directory_id) : null,
     createdAt: String(row.created_at ?? new Date().toISOString()),
     updatedAt: String(row.updated_at ?? new Date().toISOString()),
@@ -426,6 +433,10 @@ async function requireAuthenticatedUser(): Promise<UserProfile> {
   return user;
 }
 
+function isManagerRole(role: UserRole): boolean {
+  return role === 'admin' || role === 'staff';
+}
+
 async function requireAdminUser(): Promise<UserProfile> {
   const user = await requireAuthenticatedUser();
   if (user.role !== 'admin') {
@@ -434,9 +445,32 @@ async function requireAdminUser(): Promise<UserProfile> {
   return user;
 }
 
+async function requireDirectoryManagerUser(): Promise<UserProfile> {
+  const user = await requireAuthenticatedUser();
+  if (!isManagerRole(user.role)) {
+    throw new Error('Directory manager authorization required.');
+  }
+  return user;
+}
+
 async function requireDirectoryAccess(clientDirectoryId: string): Promise<UserProfile> {
   const user = await requireAuthenticatedUser();
-  if (user.role === 'admin') return user;
+  if (isManagerRole(user.role)) {
+    if (!isCloudSyncActive() && (!isSupabaseConfigured || !supabase)) {
+      const metaMap = safeLoadJson<Record<string, DirectoryMetaExtension>>(
+        PORTAL_KEYS.DIRECTORIES_META,
+        {}
+      );
+      const ownerId = metaMap[clientDirectoryId]?.ownerAccountId;
+      if (user.role === 'staff' && ownerId !== user.id) {
+        throw new Error('Unauthorized: access restricted to your staff master directory.');
+      }
+      if (user.role === 'admin' && ownerId && ownerId !== user.id) {
+        throw new Error('Unauthorized: that client belongs to a separate staff directory.');
+      }
+    }
+    return user;
+  }
   if (!user.clientDirectoryId || user.clientDirectoryId !== clientDirectoryId) {
     throw new Error('Unauthorized: access restricted to your assigned client directory.');
   }
@@ -465,6 +499,10 @@ export async function authenticatePreviewUser(
   if (!match) {
     recordRateLimitFailure(rateKey, AUTH_RATE_LIMIT);
     throw new Error('Invalid username or password.');
+  }
+  if (match.status === 'revoked') {
+    recordRateLimitFailure(rateKey, AUTH_RATE_LIMIT);
+    throw new Error('This account has been revoked by the administrator.');
   }
   const valid = await verifyPassword(password, match.passwordHash, match.passwordSalt);
   if (!valid) {
@@ -615,7 +653,12 @@ export async function listClientDirectories(): Promise<ClientDirectory[]> {
     const users = loadPreviewUsers();
     const visibleClients =
       sessionUser.role === 'admin'
-        ? clients
+        ? clients.filter((c) => {
+            const ownerId = metaMap[c.id]?.ownerAccountId;
+            return !ownerId || ownerId === sessionUser.id;
+          })
+        : sessionUser.role === 'staff'
+        ? clients.filter((c) => metaMap[c.id]?.ownerAccountId === sessionUser.id)
         : clients.filter((c) => c.id === sessionUser.clientDirectoryId);
     return visibleClients.map((c) => {
       const meta = metaMap[c.id];
@@ -638,7 +681,7 @@ export async function listClientDirectories(): Promise<ClientDirectory[]> {
 
   const [{ data: dirs, error }, { data: profiles }] = await Promise.all([
     supabase.from('client_directories').select('*').order('created_at', { ascending: false }),
-    sessionUser.role === 'admin'
+    isManagerRole(sessionUser.role)
       ? supabase.from('user_profiles').select('email, client_directory_id, role').eq('role', 'client')
       : Promise.resolve({ data: [] as Record<string, unknown>[] }),
   ]);
@@ -691,7 +734,7 @@ export async function createClientDirectoryWithCredentials(params: {
   email?: string;
   password?: string;
 }): Promise<{ directory: ClientDirectory; credentialNotice?: string }> {
-  const adminUser = await requireAdminUser();
+  const managerUser = await requireDirectoryManagerUser();
   const parsed = clientDirectoryInputSchema.safeParse(params);
   if (!parsed.success) {
     throw new Error(parsed.error.issues[0]?.message || 'Invalid client directory data.');
@@ -718,7 +761,7 @@ export async function createClientDirectoryWithCredentials(params: {
       assignLogin: parsed.data.assignLogin,
       email: parsed.data.email,
       password: parsed.data.password,
-      adminUid: adminUser.id,
+      adminUid: managerUser.id,
     });
   }
 
@@ -755,6 +798,7 @@ export async function createClientDirectoryWithCredentials(params: {
       tradeName: cleanTrade,
       taxClassification: params.taxClassification,
       storageQuotaBytes: DEFAULT_QUOTA_BYTES,
+      ...(managerUser.role === 'staff' ? { ownerAccountId: managerUser.id } : {}),
     };
     safeSaveJson(PORTAL_KEYS.DIRECTORIES_META, metaMap);
 
@@ -876,7 +920,8 @@ export async function updateClientDirectoryDetails(params: {
   rdoCode: string;
   taxClassification: TaxClassification;
 }): Promise<ClientDirectory> {
-  await requireAdminUser();
+  await requireDirectoryManagerUser();
+  await requireDirectoryAccess(params.clientDirectoryId);
   const parsed = clientDirectoryUpdateSchema.safeParse(params);
   if (!parsed.success) {
     throw new Error(parsed.error.issues[0]?.message || 'Invalid client directory data.');
@@ -922,6 +967,7 @@ export async function updateClientDirectoryDetails(params: {
       tradeName: cleanTrade,
       taxClassification: parsed.data.taxClassification,
       storageQuotaBytes: prevMeta?.storageQuotaBytes ?? DEFAULT_QUOTA_BYTES,
+      ...(prevMeta?.ownerAccountId ? { ownerAccountId: prevMeta.ownerAccountId } : {}),
     };
     safeSaveJson(PORTAL_KEYS.DIRECTORIES_META, metaMap);
 
@@ -1105,7 +1151,8 @@ export async function assignClientLoginCredentials(params: {
 }
 
 export async function deleteClientDirectory(clientId: string): Promise<void> {
-  await requireAdminUser();
+  await requireDirectoryManagerUser();
+  await requireDirectoryAccess(clientId);
   if (isCloudSyncActive()) {
     await deleteClientDirectoryCloud(clientId);
     return;
@@ -1138,6 +1185,144 @@ export async function deleteClientDirectory(clientId: string): Promise<void> {
 
   const { error } = await supabase.from('client_directories').delete().eq('id', clientId);
   if (error) throw new Error(error.message);
+}
+
+// ----------------------------------------------------------------------------
+// Staff Master Directory Accounts (Firm Owner-Only Management)
+// ----------------------------------------------------------------------------
+
+export async function listStaffMasterDirectories(): Promise<StaffDirectoryAccount[]> {
+  await requireAdminUser();
+  if (isCloudSyncActive()) {
+    return listStaffAccountsCloud();
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    const users = loadPreviewUsers();
+    return users
+      .filter((u) => u.role === 'staff')
+      .map((u) => ({
+        id: u.id,
+        staffAccountId: u.id,
+        username: u.email,
+        fullName: u.fullName,
+        staffSpaceId: `local_staff_${u.id}`,
+        status: u.status === 'revoked' ? 'revoked' : 'active',
+        createdAt: u.createdAt,
+        updatedAt: u.updatedAt,
+      }));
+  }
+  return [];
+}
+
+export async function createStaffMasterDirectory(params: {
+  username: string;
+  fullName: string;
+  password: string;
+}): Promise<StaffDirectoryAccount> {
+  await requireAdminUser();
+  const parsed = staffDirectoryCreateSchema.safeParse(params);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message || 'Invalid staff directory account details.');
+  }
+
+  if (isCloudSyncActive()) {
+    return createStaffMasterDirectoryCloud({
+      username: parsed.data.username,
+      fullName: parsed.data.fullName,
+      password: parsed.data.password,
+    });
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    const cleanUsername = parsed.data.username.trim().toLowerCase();
+    const users = loadPreviewUsers();
+    if (users.some((u) => u.email.toLowerCase() === cleanUsername)) {
+      throw new Error(`Username "${cleanUsername}" is already registered.`);
+    }
+    const now = new Date().toISOString();
+    const id = `staff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const { hash, salt } = await hashPassword(parsed.data.password);
+    const createdUser: StoredPreviewUser = {
+      id,
+      email: cleanUsername,
+      fullName: parsed.data.fullName,
+      role: 'staff',
+      status: 'active',
+      clientDirectoryId: null,
+      passwordHash: hash,
+      passwordSalt: salt,
+      createdAt: now,
+      updatedAt: now,
+    };
+    savePreviewUsers([createdUser, ...users]);
+    emitBrowserSync('SESSION');
+    return {
+      id,
+      staffAccountId: id,
+      username: cleanUsername,
+      fullName: parsed.data.fullName,
+      staffSpaceId: `local_staff_${id}`,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  throw new Error('Staff directory provisioning requires Central Cloud Sync.');
+}
+
+export async function updateStaffMasterDirectoryStatus(params: {
+  staffAccountId: string;
+  status?: 'active' | 'revoked';
+  newPassword?: string;
+  fullName?: string;
+}): Promise<StaffDirectoryAccount> {
+  await requireAdminUser();
+  if (isCloudSyncActive()) {
+    return updateStaffMasterDirectoryCloud(params);
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    const users = loadPreviewUsers();
+    const idx = users.findIndex((u) => u.id === params.staffAccountId && u.role === 'staff');
+    if (idx < 0) {
+      throw new Error('Staff directory account not found.');
+    }
+    const prev = users[idx];
+    const nextStatus = params.status ?? (prev.status === 'revoked' ? 'revoked' : 'active');
+    if (nextStatus === 'active' && params.newPassword !== undefined && params.newPassword.length < 8) {
+      throw new Error('New password must be at least 8 characters.');
+    }
+    let passwordHash = prev.passwordHash;
+    let passwordSalt = prev.passwordSalt;
+    if (params.newPassword && params.newPassword.length >= 8) {
+      const hashed = await hashPassword(params.newPassword);
+      passwordHash = hashed.hash;
+      passwordSalt = hashed.salt;
+    }
+    const now = new Date().toISOString();
+    const nextFullName = params.fullName !== undefined ? stripControlChars(params.fullName) : prev.fullName;
+    users[idx] = {
+      ...prev,
+      fullName: nextFullName || prev.fullName,
+      status: nextStatus,
+      passwordHash,
+      passwordSalt,
+      updatedAt: now,
+    };
+    savePreviewUsers(users);
+    emitBrowserSync('SESSION');
+    return {
+      id: prev.id,
+      staffAccountId: prev.id,
+      username: prev.email,
+      fullName: nextFullName || prev.fullName,
+      staffSpaceId: `local_staff_${prev.id}`,
+      status: nextStatus,
+      createdAt: prev.createdAt,
+      updatedAt: now,
+    };
+  }
+  throw new Error('Staff directory updates require Central Cloud Sync.');
 }
 
 // ----------------------------------------------------------------------------
@@ -1513,7 +1698,7 @@ export async function saveClientLedgerRows(params: {
       ...res.data,
       entryKind,
       auditStatus:
-        sessionUser.role === 'admin'
+        isManagerRole(sessionUser.role)
           ? (res.data.auditStatus ?? 'PENDING')
           : res.data.auditStatus === 'APPROVED'
           ? 'PENDING'
@@ -1528,7 +1713,7 @@ export async function saveClientLedgerRows(params: {
       entryKind,
       rows: validated,
       actorUid: sessionUser.id,
-      isAdmin: sessionUser.role === 'admin',
+      isAdmin: isManagerRole(sessionUser.role),
     });
   }
 
@@ -1568,7 +1753,7 @@ export async function upsertSingleLedgerRows(params: {
       id: isUuidString(res.data.id) ? res.data.id : toUuidLikeId(),
       entryKind: params.entryKind,
       auditStatus:
-        sessionUser.role === 'admin'
+        isManagerRole(sessionUser.role)
           ? (res.data.auditStatus ?? 'PENDING')
           : res.data.auditStatus === 'APPROVED'
           ? 'PENDING'
@@ -1583,7 +1768,7 @@ export async function upsertSingleLedgerRows(params: {
       entryKind: params.entryKind,
       rows: withIds,
       actorUid: sessionUser.id,
-      isAdmin: sessionUser.role === 'admin',
+      isAdmin: isManagerRole(sessionUser.role),
     });
   }
 
@@ -1618,7 +1803,7 @@ export async function deleteLedgerRowRemote(rowId: string, clientId?: string): P
   }
   if (!isSupabaseConfigured || !supabase) return;
   let query = supabase.from('ledger_entries').delete().eq('id', rowId);
-  if (sessionUser.role !== 'admin') {
+  if (!isManagerRole(sessionUser.role)) {
     if (!sessionUser.clientDirectoryId) {
       throw new Error('Unauthorized: no client directory assigned.');
     }
@@ -1654,7 +1839,7 @@ export async function updateLedgerAuditStatus(
   auditNote = '',
   clientId?: string
 ): Promise<void> {
-  await requireAdminUser();
+  await requireDirectoryManagerUser();
   if (isCloudSyncActive()) {
     if (!clientId) {
       throw new Error('Client directory ID required for cloud audit update.');
@@ -1677,9 +1862,9 @@ export async function updateLedgerAuditStatus(
 export async function listVaultFiles(clientDirectoryId?: string): Promise<VaultXlsxFile[]> {
   const sessionUser = await requireAuthenticatedUser();
   const scopedClientId =
-    sessionUser.role === 'admin' ? clientDirectoryId : sessionUser.clientDirectoryId ?? '__none__';
+    isManagerRole(sessionUser.role) ? clientDirectoryId : sessionUser.clientDirectoryId ?? '__none__';
 
-  if (clientDirectoryId && sessionUser.role !== 'admin' && clientDirectoryId !== sessionUser.clientDirectoryId) {
+  if (clientDirectoryId && !isManagerRole(sessionUser.role) && clientDirectoryId !== sessionUser.clientDirectoryId) {
     throw new Error('Unauthorized: cannot list vault files for another client directory.');
   }
 
@@ -1690,9 +1875,11 @@ export async function listVaultFiles(clientDirectoryId?: string): Promise<VaultX
   if (!isSupabaseConfigured || !supabase) {
     ensurePreviewDirectoriesBootstrapped();
     const all = safeLoadJson<VaultXlsxFile[]>(PORTAL_KEYS.VAULT_FILES, []);
-    return scopedClientId
-      ? all.filter((f) => f.clientDirectoryId === scopedClientId)
-      : all;
+    if (scopedClientId) {
+      return all.filter((f) => f.clientDirectoryId === scopedClientId);
+    }
+    const visibleIds = new Set((await listClientDirectories()).map((d) => d.id));
+    return all.filter((f) => visibleIds.has(f.clientDirectoryId));
   }
 
   let query = supabase
@@ -1779,7 +1966,7 @@ async function createVaultFileMetadata(
 export async function deleteVaultFileRecord(file: VaultXlsxFile): Promise<void> {
   const sessionUser = await requireDirectoryAccess(file.clientDirectoryId);
   const isAutoManaged = file.storagePath.includes('/auto_');
-  if (sessionUser.role !== 'admin' && !isAutoManaged) {
+  if (!isManagerRole(sessionUser.role) && !isAutoManaged) {
     throw new Error('Only administrators may permanently delete archived vault workbooks.');
   }
   await removeVaultStorageObject(file.storagePath, file.bucketName);

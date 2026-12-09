@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'client';
+export type UserRole = 'admin' | 'staff' | 'client';
 
 export type TaxClassification = 'VAT' | 'NON_VAT';
 
@@ -34,6 +34,17 @@ export interface UserProfile {
   fullName: string;
   role: UserRole;
   clientDirectoryId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffDirectoryAccount {
+  id: string;
+  staffAccountId: string;
+  username: string;
+  fullName: string;
+  staffSpaceId: string;
+  status: 'active' | 'revoked';
   createdAt: string;
   updatedAt: string;
 }

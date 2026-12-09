@@ -20,7 +20,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "client"]
+          "enum": ["admin", "staff", "client"]
         },
         "status": {
           "type": "string",
@@ -670,6 +670,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StaffDirectoryAccount": {
+      "title": "StaffDirectoryAccount",
+      "description": "Metadata index of isolated staff Master Client Directory spaces created by the firm owner.",
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "type": "string",
+          "pattern": "^cs_[0-9a-f]{64}$"
+        },
+        "staffAccountId": {
+          "type": "string",
+          "pattern": "^acct_[0-9a-f]{64}$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "staffSpaceId": {
+          "type": "string",
+          "pattern": "^cs_[0-9a-f]{64}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "spaceId",
+        "staffAccountId",
+        "username",
+        "fullName",
+        "staffSpaceId",
+        "status",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -680,6 +736,10 @@
     "/cloudSpaces/{spaceId}": {
       "schema": { "$ref": "#/entities/CloudSpace" },
       "description": "Capability-protected Central Cloud Sync space metadata."
+    },
+    "/cloudSpaces/{spaceId}/staffAccounts/{staffAccountId}": {
+      "schema": { "$ref": "#/entities/StaffDirectoryAccount" },
+      "description": "Isolated staff Master Client Directory spaces managed by the firm owner."
     },
     "/cloudSpaces/{spaceId}/clientDirectories/{clientId}": {
       "schema": { "$ref": "#/entities/ClientDirectory" },
