@@ -1513,6 +1513,16 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             <span className="whitespace-nowrap">Auto-Calculate VAT &amp; WHT</span>
           </label>
 
+          {!editingRow && (
+            <button
+              type="button"
+              onClick={resetFormAfterSave}
+              className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            >
+              Clear Fields
+            </button>
+          )}
+
           {editingRow && (
             <button
               type="button"
@@ -2567,15 +2577,6 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             Press <kbd className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">Enter</kbd> to save quickly · Zero values export as <code className="font-mono">-</code>
           </div>
           <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2.5 w-full sm:w-auto">
-            {!editingRow && (
-              <button
-                type="button"
-                onClick={resetFormAfterSave}
-                className="inline-flex h-11 sm:h-9 w-full sm:w-auto items-center justify-center rounded-xl sm:rounded-lg border border-slate-300 bg-white px-4 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-              >
-                Clear Fields
-              </button>
-            )}
             <button
               type="button"
               onClick={() => handleSubmit()}
