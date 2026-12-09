@@ -7,7 +7,6 @@ import {
   Calendar,
   CheckCircle2,
   Cloud,
-  Download,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -49,8 +48,6 @@ import {
   assignClientLoginCredentials,
   createClientDirectoryWithCredentials,
   deleteClientDirectory,
-  deleteVaultFileRecord,
-  downloadVaultXlsxBlob,
   getClientDirectoryById,
   listClientDirectories,
   listVaultFiles,
@@ -64,7 +61,7 @@ import { formatFileSize } from '@/lib/vaultService';
 import type { ClientDirectory, TaxClassification, VaultXlsxFile } from '@/types/portal';
 import type { LedgerMode, LedgerRow } from '@/types/tax';
 import { exportFilingCsv, triggerFileDownload } from '@/utils/csvCodec';
-import { collectAvailableYears, formatTin, getRowFilingMonth, getRowFilingYear } from '@/utils/taxEngine';
+import { collectAvailableYears, formatTin } from '@/utils/taxEngine';
 import {
   buildConsolidatedFilingXlsxBlob,
   buildFilingXlsxBlob,
@@ -145,9 +142,7 @@ export const AdminDashboardPage: React.FC = () => {
     vaultFileCount: number;
   }>({ clientCount: 0, entryCount: 0, vaultFileCount: 0 });
   const [pushingLocal, setPushingLocal] = useState(false);
-  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
   const [uploadingClientId, setUploadingClientId] = useState<string | null>(null);
-  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const uploadTargetClientRef = useRef<ClientDirectory | null>(null);
   const vaultUploadInputRef = useRef<HTMLInputElement>(null);
 
@@ -564,41 +559,6 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  const handleDownloadVaultFile = async (vf: VaultXlsxFile) => {
-    setDownloadingFileId(vf.id);
-    try {
-      const blob = await downloadVaultXlsxBlob(vf);
-      if (blob) {
-        downloadXlsxBlob(vf.fileName, blob);
-        showToast(`Downloaded ${vf.fileName}`);
-        return;
-      }
-      if (vf.storagePath.includes('/auto_')) {
-        const bundle = await loadClientLedgerBundle(vf.clientDirectoryId);
-        const [monthPart, yearPart] = vf.taxPeriod.split('-');
-        const sales = bundle.salesRows.filter((r) => {
-          const m = getRowFilingMonth(r) || bundle.monthCover;
-          const y = getRowFilingYear(r) || bundle.yearCover;
-          return !yearPart ? y === vf.taxYear : m === monthPart && y === yearPart;
-        });
-        const purchases = bundle.expenseRows.filter((r) => {
-          const m = getRowFilingMonth(r) || bundle.monthCover;
-          const y = getRowFilingYear(r) || bundle.yearCover;
-          return !yearPart ? y === vf.taxYear : m === monthPart && y === yearPart;
-        });
-        const rebuilt = buildConsolidatedFilingXlsxBlob(sales, purchases);
-        downloadXlsxBlob(vf.fileName, rebuilt);
-        showToast(`Downloaded ${vf.fileName}`);
-        return;
-      }
-      showToast('This file has not finished syncing binary chunks from its original device yet.', 'error');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to download workbook.', 'error');
-    } finally {
-      setDownloadingFileId(null);
-    }
-  };
-
   const handleTriggerVaultUpload = (dir: ClientDirectory) => {
     uploadTargetClientRef.current = dir;
     vaultUploadInputRef.current?.click();
@@ -633,19 +593,6 @@ export const AdminDashboardPage: React.FC = () => {
       showToast(msg, 'error');
     } finally {
       setUploadingClientId(null);
-    }
-  };
-
-  const handleDeleteVaultFile = async (vf: VaultXlsxFile) => {
-    setDeletingFileId(vf.id);
-    try {
-      await deleteVaultFileRecord(vf);
-      setVaultFiles((prev) => prev.filter((f) => f.id !== vf.id));
-      showToast(`Removed ${vf.fileName} from vault.`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to remove file.', 'error');
-    } finally {
-      setDeletingFileId(null);
     }
   };
 
@@ -1445,82 +1392,6 @@ export const AdminDashboardPage: React.FC = () => {
                       })}
                     </tbody>
                   </table>
-                </div>
-
-                {/* Live Synced .XLSX Workbooks List */}
-                <div className="border-t border-slate-200/80 bg-[#F8FBFF]/75 px-4 py-3.5 sm:px-5">
-                  <div className="flex items-center justify-between gap-2 mb-2.5">
-                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                      Synced .XLSX Files ({vaultFiles.length})
-                    </h3>
-                    <span className="text-[11px] text-slate-500">
-                      Live synced across all signed-in devices
-                    </span>
-                  </div>
-                  {vaultFiles.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-300/80 bg-white/60 px-4 py-4 text-center text-xs text-slate-500">
-                      No .xlsx workbooks stored yet. Save ledger entries or upload an .xlsx file to
-                      sync across devices.
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-slate-200/70 rounded-xl border border-slate-200/80 bg-white/90 overflow-hidden">
-                      {vaultFiles.map((vf) => {
-                        const ownerDir = directories.find((d) => d.id === vf.clientDirectoryId);
-                        const isDownloading = downloadingFileId === vf.id;
-                        const isDeletingFile = deletingFileId === vf.id;
-                        return (
-                          <div
-                            key={vf.id}
-                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 hover:bg-[#F5F9FE]/70 transition-colors"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 min-w-0">
-                                <FileSpreadsheet className="h-3.5 w-3.5 text-[#0B4DA2] shrink-0" />
-                                <span className="truncate">{vf.fileName}</span>
-                              </div>
-                              <div className="mt-0.5 text-[11px] text-slate-500 break-words">
-                                <span className="font-medium text-slate-700">
-                                  {ownerDir?.companyName ?? vf.clientDirectoryId}
-                                </span>
-                                {' · '}
-                                <span>{vf.taxPeriod}</span>
-                                {' · '}
-                                <span className="tabular-nums-mono">
-                                  {formatFileSize(vf.sizeBytes)}
-                                </span>
-                                {vf.notes ? ` · ${vf.notes}` : ''}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                disabled={isDownloading}
-                                onClick={() => void handleDownloadVaultFile(vf)}
-                                className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-[#BBD6F2] bg-[#EBF3FC] px-2.5 text-[11px] font-semibold text-[#0B4DA2] hover:bg-[#DCEBFB] disabled:opacity-50 cursor-pointer"
-                              >
-                                {isDownloading ? (
-                                  <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                                ) : (
-                                  <Download className="h-3 w-3 shrink-0" />
-                                )}
-                                <span>{isDownloading ? 'Loading...' : 'Download'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isDeletingFile}
-                                onClick={() => void handleDeleteVaultFile(vf)}
-                                aria-label={`Delete ${vf.fileName}`}
-                                title="Delete workbook from vault"
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
               </>
             )}
