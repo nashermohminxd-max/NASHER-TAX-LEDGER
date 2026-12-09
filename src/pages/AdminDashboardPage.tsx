@@ -1,19 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowUpRight,
   Building2,
-  Calendar,
   CheckCircle2,
   Cloud,
   Eye,
   EyeOff,
-  FileSpreadsheet,
   FolderPlus,
-  HardDrive,
   KeyRound,
-  Layers,
   Loader2,
   LogOut,
   Pencil,
@@ -21,7 +17,6 @@ import {
   Search,
   ShieldCheck,
   Trash2,
-  Upload,
   UserCircle2,
   Users,
   X,
@@ -29,11 +24,6 @@ import {
 import npbLogo from '@/assets/npb-logo.png';
 import { ChangePasswordModal } from '@/components/ChangePasswordModal';
 import { ClientWorkspaceView } from '@/components/ClientWorkspaceView';
-import {
-  ExportMonthModal,
-  type ExportFormat,
-  type ExportLedgerScope,
-} from '@/components/ExportMonthModal';
 import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useAuth } from '@/lib/authContext';
 import { subscribeBrowserSync } from '@/lib/browserSync';
@@ -51,23 +41,13 @@ import {
   getClientDirectoryById,
   listClientDirectories,
   listVaultFiles,
-  loadClientLedgerBundle,
   subscribeAdminDashboardSupabase,
   updateClientDirectoryDetails,
-  uploadCustomXlsxToVault,
 } from '@/lib/portalStore';
 import type { SyncStatus } from '@/lib/supabase';
 import { formatFileSize } from '@/lib/vaultService';
 import type { ClientDirectory, TaxClassification, VaultXlsxFile } from '@/types/portal';
-import type { LedgerMode, LedgerRow } from '@/types/tax';
-import { exportFilingCsv, triggerFileDownload } from '@/utils/csvCodec';
-import { collectAvailableYears, formatTin } from '@/utils/taxEngine';
-import {
-  buildConsolidatedFilingXlsxBlob,
-  buildFilingXlsxBlob,
-  copyFilingTableForGoogleSheets,
-  downloadXlsxBlob,
-} from '@/utils/xlsxExport';
+import { formatTin } from '@/utils/taxEngine';
 
 export const AdminDashboardPage: React.FC = () => {
   const { user, signOut, isSupabaseMode, isCloudSyncMode } = useAuth();
@@ -96,7 +76,6 @@ export const AdminDashboardPage: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [mobileSection, setMobileSection] = useState<'DIRECTORIES' | 'VAULT'>('DIRECTORIES');
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
 
   // Assign Login modal for existing client
@@ -120,14 +99,13 @@ export const AdminDashboardPage: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<ClientDirectory | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Consolidated Sales & Purchases Month/Quarter Export Modal
-  const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [exportClientId, setExportClientId] = useState<string>('');
-  const [exportInitialMonth, setExportInitialMonth] = useState<string>('ALL');
-  const [exportInitialYear, setExportInitialYear] = useState<string>(String(new Date().getFullYear()));
-  const [exportSalesRows, setExportSalesRows] = useState<LedgerRow[]>([]);
-  const [exportPurchasesRows, setExportPurchasesRows] = useState<LedgerRow[]>([]);
-  const [exportLoading, setExportLoading] = useState(false);
+  // Local-to-cloud migration state
+  const [pendingLocal, setPendingLocal] = useState<{
+    clientCount: number;
+    entryCount: number;
+    vaultFileCount: number;
+  }>({ clientCount: 0, entryCount: 0, vaultFileCount: 0 });
+  const [pushingLocal, setPushingLocal] = useState(false);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
@@ -135,104 +113,10 @@ export const AdminDashboardPage: React.FC = () => {
   );
   const [syncError, setSyncError] = useState<string | undefined>(undefined);
 
-  // Cloud vault upload/download & local-to-cloud migration state
-  const [pendingLocal, setPendingLocal] = useState<{
-    clientCount: number;
-    entryCount: number;
-    vaultFileCount: number;
-  }>({ clientCount: 0, entryCount: 0, vaultFileCount: 0 });
-  const [pushingLocal, setPushingLocal] = useState(false);
-  const [uploadingClientId, setUploadingClientId] = useState<string | null>(null);
-  const uploadTargetClientRef = useRef<ClientDirectory | null>(null);
-  const vaultUploadInputRef = useRef<HTMLInputElement>(null);
-
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
   }, []);
-
-  const loadExportBundleForClient = useCallback(
-    async (targetClientId: string, monthOverride?: string, yearOverride?: string) => {
-      setExportClientId(targetClientId);
-      setExportLoading(true);
-      try {
-        const bundle = await loadClientLedgerBundle(targetClientId);
-        setExportSalesRows(bundle.salesRows);
-        setExportPurchasesRows(bundle.expenseRows);
-        setExportInitialMonth(monthOverride ?? 'ALL');
-        setExportInitialYear(yearOverride ?? bundle.yearCover ?? String(new Date().getFullYear()));
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Unable to load client ledger data.', 'error');
-      } finally {
-        setExportLoading(false);
-      }
-    },
-    [showToast]
-  );
-
-  const openConsolidatedExportModal = useCallback(
-    (targetClientId: string, options?: { month?: string; year?: string }) => {
-      if (!targetClientId) return;
-      if (options?.month) setExportInitialMonth(options.month);
-      if (options?.year) setExportInitialYear(options.year);
-      setExportModalOpen(true);
-      void loadExportBundleForClient(targetClientId, options?.month, options?.year);
-    },
-    [loadExportBundleForClient]
-  );
-
-  const exportTargetClient = useMemo(
-    () => directories.find((d) => d.id === exportClientId) ?? directories[0] ?? null,
-    [directories, exportClientId]
-  );
-
-  const exportAvailableYears = useMemo(
-    () => collectAvailableYears([...exportSalesRows, ...exportPurchasesRows]),
-    [exportSalesRows, exportPurchasesRows]
-  );
-
-  const handleExecuteVaultExport = async (params: {
-    format: ExportFormat;
-    scope: ExportLedgerScope;
-    salesRows: LedgerRow[];
-    purchasesRows: LedgerRow[];
-    periodLabel: string;
-    filenameTag: string;
-  }) => {
-    const slug = exportTargetClient?.slug ? `${exportTargetClient.slug}_` : '';
-    if (params.scope === 'CONSOLIDATED') {
-      const blob = buildConsolidatedFilingXlsxBlob(params.salesRows, params.purchasesRows);
-      downloadXlsxBlob(
-        `${slug}FORMAT_FOR_FILING_SALES_AND_PURCHASES_${params.filenameTag}.xlsx`,
-        blob
-      );
-      showToast(
-        `Exported consolidated .xlsx (${params.salesRows.length} Sales, ${params.purchasesRows.length} Purchases · ${params.periodLabel}).`
-      );
-      return;
-    }
-
-    const mode: LedgerMode = params.scope;
-    const rows = mode === 'SALES' ? params.salesRows : params.purchasesRows;
-    if (params.format === 'CSV') {
-      const csv = exportFilingCsv(mode, rows);
-      triggerFileDownload(`${slug}FORMAT_FOR_FILING_${mode}_${params.filenameTag}.csv`, csv);
-      showToast(`Exported ${rows.length} ${mode} rows (${params.periodLabel}).`);
-      return;
-    }
-    if (params.format === 'XLSX') {
-      const blob = buildFilingXlsxBlob(mode, rows);
-      downloadXlsxBlob(`${slug}FORMAT_FOR_FILING_${mode}_${params.filenameTag}.xlsx`, blob);
-      showToast(`Exported ${rows.length} ${mode} rows (${params.periodLabel}).`);
-      return;
-    }
-    try {
-      await copyFilingTableForGoogleSheets(mode, rows);
-      showToast(`Copied ${rows.length} rows (${params.periodLabel}) for Google Sheets.`);
-    } catch {
-      showToast('Clipboard copy failed. Use Export .xlsx instead.', 'error');
-    }
-  };
 
   const loadMasterData = useCallback(async () => {
     setLoading(true);
@@ -559,43 +443,6 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  const handleTriggerVaultUpload = (dir: ClientDirectory) => {
-    uploadTargetClientRef.current = dir;
-    vaultUploadInputRef.current?.click();
-  };
-
-  const handleVaultFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    const targetDir = uploadTargetClientRef.current;
-    e.target.value = '';
-    if (!file || !targetDir) return;
-    setUploadingClientId(targetDir.id);
-    setSyncStatus(isCloudSyncMode || isSupabaseMode ? 'syncing' : 'local');
-    try {
-      const yearStr = String(Math.max(2026, new Date().getFullYear()));
-      const saved = await uploadCustomXlsxToVault({
-        client: targetDir,
-        file,
-        taxYear: yearStr,
-        taxPeriod: yearStr,
-        entryScope: 'SLP',
-        notes: 'Uploaded to Global .XLSX Vault',
-      });
-      setVaultFiles((prev) => [saved, ...prev.filter((f) => f.id !== saved.id)]);
-      if (isCloudSyncMode || isSupabaseMode) setSyncStatus('synced');
-      showToast(`Uploaded & synced ${saved.fileName} to Cloud Vault.`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to upload .xlsx file.';
-      if (isCloudSyncMode || isSupabaseMode) {
-        setSyncStatus('error');
-        setSyncError(msg);
-      }
-      showToast(msg, 'error');
-    } finally {
-      setUploadingClientId(null);
-    }
-  };
-
   // Drill-down Admin Inspection View
   if (clientId) {
     if (drillDownLoading) {
@@ -857,11 +704,7 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
 
           {/* Client Directories Section */}
-          <div
-            className={`${
-              mobileSection === 'DIRECTORIES' ? 'block' : 'hidden lg:block'
-            } overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]`}
-          >
+          <div className="overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200/70 px-4 py-3.5 sm:px-5">
               <div className="grid grid-cols-1 sm:flex sm:items-center gap-2.5 w-full sm:w-auto">
                 <div className="relative w-full sm:w-64 min-w-0">
@@ -1194,208 +1037,6 @@ export const AdminDashboardPage: React.FC = () => {
             )}
           </div>
 
-          {/* Global .XLSX Vault Section */}
-          <div
-            className={`${
-              mobileSection === 'VAULT' ? 'block' : 'hidden lg:block'
-            } overflow-hidden rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]`}
-          >
-            <input
-              ref={vaultUploadInputRef}
-              type="file"
-              accept=".xlsx,.xlsm"
-              onChange={(e) => void handleVaultFileSelected(e)}
-              className="hidden"
-            />
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200/70 px-4 py-3.5 sm:px-5">
-              <h2 className="inline-flex items-center gap-2 font-display text-sm font-bold leading-snug text-slate-900">
-                <HardDrive className="h-4 w-4 text-[#0B4DA2] shrink-0" />
-                <span>Global .XLSX Vault — Client Consolidated Ledgers ({directories.length})</span>
-              </h2>
-              {directories.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => openConsolidatedExportModal(directories[0].id, { month: 'ALL' })}
-                  className="inline-flex h-10 sm:h-8 w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC] px-3 text-xs font-semibold leading-normal text-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Layers className="h-3.5 w-3.5 shrink-0" />
-                  <span>Choose Client &amp; Month / Quarter</span>
-                </button>
-              )}
-            </div>
-            {directories.length === 0 ? (
-              <div className="px-6 py-14 text-center text-xs leading-normal text-slate-500">
-                No client directories registered yet. Create a client directory to store consolidated .xlsx ledgers.
-              </div>
-            ) : (
-              <>
-                {/* Mobile Vault Cards View */}
-                <div className="divide-y divide-slate-200/70 md:hidden">
-                  {directories.map((dir) => {
-                    const usage = storageByClient.get(dir.id) ?? { bytes: 0, count: 0 };
-                    const isUploading = uploadingClientId === dir.id;
-                    return (
-                      <div key={dir.id} className="p-4 space-y-3">
-                        <div className="flex items-start justify-between gap-2.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="font-display text-sm font-bold leading-snug text-slate-900 break-words">
-                              {dir.companyName}
-                            </div>
-                            <div className="mt-0.5 text-[11px] leading-normal text-slate-500">
-                              All Sales &amp; Purchases · {dir.tin || 'No TIN'}
-                            </div>
-                          </div>
-                          <span className="tabular-nums-mono text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0">
-                            {formatFileSize(usage.bytes)}
-                          </span>
-                        </div>
-
-                        <div className="rounded-xl bg-[#F4F8FD]/90 px-3 py-2 space-y-1">
-                          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800 min-w-0">
-                            <FileSpreadsheet className="h-3.5 w-3.5 text-[#0B4DA2] shrink-0" />
-                            <span className="truncate">{dir.slug}_SALES_AND_PURCHASES.xlsx</span>
-                          </div>
-                          <div className="font-mono text-[10px] leading-normal text-slate-500">
-                            2 Sheets: SALES &amp; PURCHASES ({usage.count} synced file
-                            {usage.count === 1 ? '' : 's'})
-                          </div>
-                        </div>
-
-                        <div className="space-y-2">
-                          <button
-                            type="button"
-                            onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
-                            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#E7F0FC] px-3 font-mono text-xs font-semibold leading-normal text-[#0B4DA2] hover:border-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer"
-                          >
-                            <Calendar className="h-3.5 w-3.5 shrink-0" />
-                            <span>Choose Month / Quarter</span>
-                          </button>
-                          <div className="grid grid-cols-3 gap-2">
-                            <button
-                              type="button"
-                              onClick={() => navigate(`/admin/client/${dir.id}`)}
-                              className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-2 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
-                            >
-                              Open
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isUploading}
-                              onClick={() => handleTriggerVaultUpload(dir)}
-                              className="inline-flex h-10 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 text-xs font-medium leading-normal text-[#0B4DA2] hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-                            >
-                              <Upload className="h-3.5 w-3.5 shrink-0" />
-                              <span>{isUploading ? '...' : 'Upload'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
-                              className="inline-flex h-10 items-center justify-center rounded-xl bg-[#18181B] px-2 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
-                            >
-                              Export
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Desktop Vault Table */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200/80 bg-[#F4F8FD]/90 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                        <th className="px-4 py-3 whitespace-nowrap">Client Directory</th>
-                        <th className="px-3 py-3 whitespace-nowrap">Consolidated Workbook</th>
-                        <th className="px-3 py-3 whitespace-nowrap">Period Cover</th>
-                        <th className="px-3 py-3 text-right whitespace-nowrap">Vault Size</th>
-                        <th className="px-4 py-3 text-right whitespace-nowrap">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200/70">
-                      {directories.map((dir) => {
-                        const usage = storageByClient.get(dir.id) ?? { bytes: 0, count: 0 };
-                        const isUploading = uploadingClientId === dir.id;
-                        return (
-                          <tr key={dir.id} className="hover:bg-[#F5F9FE]/80 transition-colors">
-                            <td className="px-4 py-3.5 max-w-[240px] font-semibold leading-normal text-slate-900 break-words">
-                              <button
-                                type="button"
-                                onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
-                                className="text-left group cursor-pointer"
-                              >
-                                <div className="font-display font-bold text-slate-900 group-hover:text-[#0B4DA2] transition-colors">
-                                  {dir.companyName}
-                                </div>
-                                <div className="text-[10px] font-medium text-slate-500">
-                                  All Sales &amp; Purchases · {dir.tin || 'No TIN'}
-                                </div>
-                              </button>
-                            </td>
-                            <td className="px-3 py-3.5 max-w-[320px]">
-                              <div className="flex items-center gap-1.5 font-medium leading-normal text-slate-800 min-w-0">
-                                <FileSpreadsheet className="h-3.5 w-3.5 text-[#0B4DA2] shrink-0" />
-                                <span className="truncate leading-normal">
-                                  {dir.slug}_SALES_AND_PURCHASES.xlsx
-                                </span>
-                              </div>
-                              <div className="font-mono text-[10px] leading-normal text-slate-500">
-                                2 Sheets: SALES &amp; PURCHASES ({usage.count} synced file
-                                {usage.count === 1 ? '' : 's'})
-                              </div>
-                            </td>
-                            <td className="px-3 py-3.5 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
-                                title="Choose Month or Quarter to download Consolidated Sales & Purchases .xlsx"
-                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#BBD6F2] bg-[#E7F0FC] px-2.5 font-mono text-[11px] font-semibold leading-normal text-[#0B4DA2] hover:border-[#0B4DA2] hover:bg-[#DCEBFB] transition-colors cursor-pointer"
-                              >
-                                <Calendar className="h-3 w-3 shrink-0" />
-                                <span>Choose Month / Qtr</span>
-                              </button>
-                            </td>
-                            <td className="px-3 py-3.5 text-right tabular-nums-mono whitespace-nowrap text-slate-800">
-                              {formatFileSize(usage.bytes)}
-                            </td>
-                            <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => navigate(`/admin/client/${dir.id}`)}
-                                  className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-2.5 text-[11px] font-medium leading-normal text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                >
-                                  Open Client
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isUploading}
-                                  onClick={() => handleTriggerVaultUpload(dir)}
-                                  title="Upload .xlsx file to synced Cloud Vault"
-                                  className="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-[#BBD6F2] bg-white px-2.5 text-[11px] font-semibold leading-normal text-[#0B4DA2] hover:bg-[#EBF3FC] disabled:opacity-50 cursor-pointer"
-                                >
-                                  <Upload className="h-3 w-3 shrink-0" />
-                                  <span>{isUploading ? 'Uploading...' : 'Upload .xlsx'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openConsolidatedExportModal(dir.id, { month: 'ALL' })}
-                                  className="inline-flex h-8 items-center justify-center rounded-xl bg-[#18181B] px-3 text-[11px] font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer"
-                                >
-                                  Download
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </div>
         </main>
       </div>
 
@@ -1404,32 +1045,11 @@ export const AdminDashboardPage: React.FC = () => {
         aria-label="Admin mobile navigation"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-xl px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
       >
-        <div className="grid grid-cols-4 gap-1">
-          <button
-            type="button"
-            onClick={() => setMobileSection('DIRECTORIES')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight transition-colors cursor-pointer ${
-              mobileSection === 'DIRECTORIES'
-                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
-                : 'text-slate-600 hover:bg-slate-50'
-            }`}
-          >
+        <div className="grid grid-cols-3 gap-1">
+          <div className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl bg-[#E7F0FC] px-1 py-1 text-[11px] font-semibold leading-tight text-[#0B4DA2]">
             <Users className="h-4 w-4 shrink-0" />
             <span className="whitespace-nowrap">Clients ({directories.length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMobileSection('VAULT')}
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight transition-colors cursor-pointer ${
-              mobileSection === 'VAULT'
-                ? 'bg-[#E7F0FC] text-[#0B4DA2]'
-                : 'text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <HardDrive className="h-4 w-4 shrink-0" />
-            <span className="whitespace-nowrap">.XLSX Vault</span>
-          </button>
+          </div>
 
           <button
             type="button"
@@ -1907,26 +1527,6 @@ export const AdminDashboardPage: React.FC = () => {
           onSuccess={(msg) => showToast(msg)}
         />
       )}
-
-      <ExportMonthModal
-        isOpen={exportModalOpen}
-        initialFormat="XLSX"
-        initialMode="SALES"
-        initialScope="CONSOLIDATED"
-        activeMonthCover={exportInitialMonth}
-        activeYearCover={exportInitialYear}
-        availableYears={exportAvailableYears}
-        clientSlug={exportTargetClient?.slug ?? ''}
-        clientName={exportTargetClient?.companyName ?? 'Client Directory'}
-        clientOptions={directories.map((d) => ({ id: d.id, companyName: d.companyName }))}
-        selectedClientId={exportTargetClient?.id ?? ''}
-        onChangeClient={(nextId) => void loadExportBundleForClient(nextId)}
-        loadingClientData={exportLoading}
-        salesRows={exportSalesRows}
-        purchasesRows={exportPurchasesRows}
-        onClose={() => setExportModalOpen(false)}
-        onExecuteExport={handleExecuteVaultExport}
-      />
 
       {toast && (
         <div className="fixed bottom-20 lg:bottom-4 right-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-xl border border-slate-800 bg-[#18181B] px-4 py-2.5 text-xs font-medium leading-normal text-white shadow-xl">

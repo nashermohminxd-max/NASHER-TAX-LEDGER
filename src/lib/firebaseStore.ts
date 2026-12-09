@@ -87,19 +87,73 @@ export interface CloudSession {
   adminPrivateKeyB64?: string;
 }
 
-// Keep decrypted Central Cloud keys strictly in memory (never localStorage/sessionStorage)
+const CLOUD_SESSION_STORAGE_KEY = 'npb_central_cloud_session_v1';
+
+// In-memory cache backed by localStorage so refreshes and mobile background reloads do not auto-log out
 let activeCloudSession: CloudSession | null = null;
 
+function isValidStoredCloudSession(raw: unknown): raw is CloudSession {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Partial<CloudSession>;
+  return Boolean(
+    typeof obj.accountId === 'string' &&
+      obj.accountId.startsWith('acct_') &&
+      typeof obj.spaceId === 'string' &&
+      obj.spaceId.startsWith('cs_') &&
+      typeof obj.editSecret === 'string' &&
+      obj.editSecret.length > 0 &&
+      typeof obj.adminPublicKeyB64 === 'string' &&
+      obj.adminPublicKeyB64.length > 0 &&
+      obj.user &&
+      typeof obj.user.id === 'string' &&
+      typeof obj.user.email === 'string' &&
+      (obj.user.role === 'admin' || obj.user.role === 'client')
+  );
+}
+
+function readPersistedCloudSession(): CloudSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(CLOUD_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidStoredCloudSession(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedCloudSession(session: CloudSession | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (session) {
+      localStorage.setItem(CLOUD_SESSION_STORAGE_KEY, JSON.stringify(session));
+    } else {
+      localStorage.removeItem(CLOUD_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage quota or privacy mode errors
+  }
+}
+
 export function getActiveCloudSession(): CloudSession | null {
+  if (!activeCloudSession) {
+    const restored = readPersistedCloudSession();
+    if (restored) {
+      activeCloudSession = restored;
+    }
+  }
   return activeCloudSession;
 }
 
 export function setActiveCloudSession(session: CloudSession | null): void {
   activeCloudSession = session;
+  writePersistedCloudSession(session);
 }
 
 export function isCentralCloudSessionActive(): boolean {
-  return Boolean(activeCloudSession && activeCloudSession.spaceId);
+  const session = getActiveCloudSession();
+  return Boolean(session && session.spaceId);
 }
 
 function requireActiveCloudSession(): CloudSession {
@@ -628,6 +682,64 @@ export async function signInCentralCloud(
   return profile;
 }
 
+export async function restoreCentralCloudSession(): Promise<UserProfile | null> {
+  const stored = getActiveCloudSession();
+  if (!stored) return null;
+
+  setActiveCloudSession(stored);
+
+  try {
+    const snap = await Promise.race([
+      getDoc(doc(db, 'portalAccounts', stored.accountId)),
+      new Promise<null>((resolve) => {
+        setTimeout(() => resolve(null), 2500);
+      }),
+    ]);
+    if (!snap) {
+      return stored.user;
+    }
+    if (!snap.exists()) {
+      setActiveCloudSession(null);
+      return null;
+    }
+
+    const data = snap.data();
+    if (data.status === 'revoked') {
+      setActiveCloudSession(null);
+      return null;
+    }
+
+    if (typeof data.editCommitHash === 'string' && data.editCommitHash.length > 0) {
+      const currentCommit = await sha256Hex(stored.editSecret);
+      if (currentCommit !== data.editCommitHash) {
+        setActiveCloudSession(null);
+        return null;
+      }
+    }
+
+    const refreshedUser: UserProfile = {
+      ...stored.user,
+      email: String(data.username ?? stored.user.email),
+      fullName: String(data.fullName ?? stored.user.fullName),
+      role: data.role === 'admin' ? 'admin' : 'client',
+      clientDirectoryId: data.clientDirectoryId
+        ? String(data.clientDirectoryId)
+        : stored.user.clientDirectoryId,
+      updatedAt: toIsoString(data.updatedAt),
+    };
+
+    setActiveCloudSession({
+      ...stored,
+      user: refreshedUser,
+    });
+
+    return refreshedUser;
+  } catch {
+    // Keep persisted session active on transient offline / network hiccups so users are not auto-logged out
+    return stored.user;
+  }
+}
+
 export function subscribePortalAccountCloud(
   accountId: string,
   onRevokedOrChanged: (status: 'active' | 'revoked', clientDirectoryId: string | null) => void,
@@ -639,7 +751,7 @@ export function subscribePortalAccountCloud(
     (snap) => {
       if (!snap.exists()) return;
       const d = snap.data();
-      const status = d.status === 'active' ? 'active' : 'revoked';
+      const status = d.status === 'revoked' ? 'revoked' : 'active';
       const dirId = d.clientDirectoryId ? String(d.clientDirectoryId) : null;
       onRevokedOrChanged(status, dirId);
     },

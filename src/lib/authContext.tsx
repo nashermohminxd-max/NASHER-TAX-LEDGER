@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { formatFirestoreErrorMessage, isFirebaseConfigured } from '@/lib/firebase';
 import {
   getActiveCloudSession,
+  restoreCentralCloudSession,
   setActiveCloudSession,
   signInCentralCloud,
   subscribePortalAccountCloud,
@@ -79,28 +80,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let mounted = true;
     void requestPersistentBrowserStorage();
 
-    // Remove any legacy browser-only session key so cloud sessions rely strictly on memory
-    try {
-      localStorage.removeItem(LEGACY_PREVIEW_SESSION_KEY);
-      sessionStorage.removeItem(LEGACY_PREVIEW_SESSION_KEY);
-    } catch {
-      // ignore storage errors
-    }
-
     const initSession = async () => {
-      if (isSupabaseConfigured && supabase) {
-        const { data } = await supabase.auth.getSession();
-        const sessionUser = data.session?.user;
-        if (sessionUser && mounted) {
-          await hydrateFromSupabase(
-            sessionUser.id,
-            sessionUser.email,
-            sessionUser.user_metadata as Record<string, unknown>
-          );
+      try {
+        if (isSupabaseConfigured && supabase) {
+          const { data } = await supabase.auth.getSession();
+          const sessionUser = data.session?.user;
+          if (sessionUser && mounted) {
+            await hydrateFromSupabase(
+              sessionUser.id,
+              sessionUser.email,
+              sessionUser.user_metadata as Record<string, unknown>
+            );
+          }
+        } else if (isFirebaseConfigured) {
+          const restoredCloudUser = await restoreCentralCloudSession();
+          if (restoredCloudUser && mounted) {
+            setIsCloudSyncMode(true);
+            setActiveSessionUser(restoredCloudUser);
+            setUser(restoredCloudUser);
+          }
+        } else {
+          let savedUserId: string | null = null;
+          try {
+            savedUserId = localStorage.getItem(LEGACY_PREVIEW_SESSION_KEY);
+          } catch {
+            savedUserId = null;
+          }
+          if (savedUserId) {
+            const restoredPreviewUser = await fetchUserProfileById(savedUserId);
+            if (restoredPreviewUser && mounted) {
+              setIsCloudSyncMode(false);
+              setActiveSessionUser(restoredPreviewUser);
+              setUser(restoredPreviewUser);
+            }
+          }
         }
-      }
-      if (mounted) {
-        setLoading(false);
+      } finally {
+        if (mounted) {
+          setLoading(false);
+        }
       }
     };
 
@@ -139,7 +157,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!isCloudSyncMode || !isFirebaseConfigured || !user?.id) return undefined;
     const unsubAccount = subscribePortalAccountCloud(user.id, (status, nextClientDirId) => {
-      if (status !== 'active') {
+      if (status === 'revoked') {
         setActiveCloudSession(null);
         setActiveSessionUser(null);
         setIsCloudSyncMode(false);
@@ -147,21 +165,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCloudAuthError('Your account access was revoked by the administrator.');
         return;
       }
-      if (user.role === 'client' && nextClientDirId !== user.clientDirectoryId) {
-        const active = getActiveCloudSession();
+      setUser((prev) => {
+        if (!prev || prev.role !== 'client' || nextClientDirId === prev.clientDirectoryId) {
+          return prev;
+        }
         const updatedUser: UserProfile = {
-          ...user,
+          ...prev,
           clientDirectoryId: nextClientDirId,
         };
+        const active = getActiveCloudSession();
         if (active) {
           setActiveCloudSession({ ...active, user: updatedUser });
         }
         setActiveSessionUser(updatedUser);
-        setUser(updatedUser);
-      }
+        return updatedUser;
+      });
     });
     return () => unsubAccount();
-  }, [isCloudSyncMode, user]);
+  }, [isCloudSyncMode, user?.id]);
 
   const signIn = useCallback(
     async (email: string, password: string): Promise<UserProfile> => {
@@ -221,6 +242,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsCloudSyncMode(false);
       setActiveSessionUser(profile);
       setUser(profile);
+      try {
+        localStorage.setItem(LEGACY_PREVIEW_SESSION_KEY, profile.id);
+      } catch {
+        // ignore storage errors
+      }
       emitBrowserSync('SESSION');
       return profile;
     },
