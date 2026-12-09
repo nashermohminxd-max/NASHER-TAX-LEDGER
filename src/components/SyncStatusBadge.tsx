@@ -59,7 +59,7 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
   if (status === 'local') {
     return (
       <span
-        title="Local device storage only — sign in with Google Cloud Sync to sync across phone and computer"
+        title="Local device storage only — sign in with your Central Cloud credentials to sync across phone and computer"
         className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-amber-200/90 bg-amber-50/90 px-2.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-amber-800 whitespace-nowrap shrink-0"
       >
         <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />

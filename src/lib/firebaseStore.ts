@@ -1,4 +1,3 @@
-import type { User as FirebaseUser } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -7,7 +6,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -18,14 +16,30 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { upgradePurchasesRows, upgradeSalesRows, upgradeTinRecords } from '@/data/seedData';
-import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import {
+  decryptSecretWithPassword,
+  decryptWithAdminPrivateKey,
+  encryptSecretWithPassword,
+  encryptWithAdminPublicKey,
+  generateAdminKeyPair,
+  hashPassword,
+  randomHex,
+  sha256Hex,
+  verifyPassword,
+} from '@/lib/crypto';
+import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import {
+  AUTH_RATE_LIMIT,
+  assertWithinRateLimit,
+  clearRateLimit,
+  recordRateLimitFailure,
+} from '@/lib/rateLimit';
 import { readLocalVaultBlob } from '@/lib/vaultService';
 import { stripControlChars } from '@/lib/validation';
 import type {
   ClientDirectory,
   TaxClassification,
   UserProfile,
-  UserRole,
   VaultEntryScope,
   VaultXlsxFile,
 } from '@/types/portal';
@@ -46,10 +60,68 @@ import {
 } from '@/utils/clientStorage';
 import { FILING_MONTHS, formatTin, normalizeTinDigits } from '@/utils/taxEngine';
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'staff.npbservices@gmail.com';
+export const BOOTSTRAPPED_ADMIN_USERNAME = 'staff.npbservices';
+export const BOOTSTRAPPED_ADMIN_EMAIL_ALIAS = 'staff.npbservices@gmail.com';
+const BOOTSTRAPPED_ADMIN_SALT = 'h2GHtYMLJSuMEWZqGdhdUw==';
+const BOOTSTRAPPED_ADMIN_HASH = 'PJ99zkiGT4SNGM4EYX9JcqBTYccCkhv0oYyKZpEiW7w=';
+export const BOOTSTRAPPED_ADMIN_ACCOUNT_ID =
+  'acct_24d3c9ce562b7e1ceeafcc8d5d8010f5eab05abb9c76b3642fd35c487083c701';
+
 const DEFAULT_QUOTA_BYTES = 5 * 1024 * 1024 * 1024;
 const DEFAULT_MONTH_COVER = FILING_MONTHS[new Date().getMonth()];
 const DEFAULT_YEAR_COVER = String(Math.max(2026, new Date().getFullYear()));
+
+interface WrappedAccountSecrets {
+  spaceId: string;
+  clientDirectoryId: string | null;
+  editSecret: string;
+  adminPrivateKeyB64?: string;
+}
+
+export interface CloudSession {
+  accountId: string;
+  user: UserProfile;
+  spaceId: string;
+  editSecret: string;
+  adminPublicKeyB64: string;
+  adminPrivateKeyB64?: string;
+}
+
+// Keep decrypted Central Cloud keys strictly in memory (never localStorage/sessionStorage)
+let activeCloudSession: CloudSession | null = null;
+
+export function getActiveCloudSession(): CloudSession | null {
+  return activeCloudSession;
+}
+
+export function setActiveCloudSession(session: CloudSession | null): void {
+  activeCloudSession = session;
+}
+
+export function isCentralCloudSessionActive(): boolean {
+  return Boolean(activeCloudSession && activeCloudSession.spaceId);
+}
+
+function requireActiveCloudSession(): CloudSession {
+  if (!activeCloudSession || !activeCloudSession.spaceId) {
+    throw new Error('Central Cloud Sync session expired or inactive. Please sign in.');
+  }
+  return activeCloudSession;
+}
+
+export function normalizeAccountUsername(identifier: string): string {
+  const clean = stripControlChars(identifier).toLowerCase();
+  if (clean === BOOTSTRAPPED_ADMIN_EMAIL_ALIAS) {
+    return BOOTSTRAPPED_ADMIN_USERNAME;
+  }
+  return clean;
+}
+
+export async function computePortalAccountId(username: string): Promise<string> {
+  const normalized = normalizeAccountUsername(username);
+  const digest = await sha256Hex(`npb-acct:${normalized}`);
+  return `acct_${digest}`;
+}
 
 export function sanitizeDocId(raw: string, prefix = 'id'): string {
   const cleaned = (raw || '')
@@ -67,16 +139,13 @@ export function generateFirestoreDocId(prefix = 'id'): string {
   return sanitizeDocId(`${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, prefix);
 }
 
-export async function sha256Hex(input: string): Promise<string> {
-  const encoded = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', encoded);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
 function toIsoString(val: unknown): string {
-  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
   if (typeof val === 'string' && val.trim()) return val;
@@ -175,7 +244,7 @@ function mapVaultDoc(id: string, data: DocumentData): VaultXlsxFile {
   const rowMaps = Array.isArray(data.previewRowMaps) ? data.previewRowMaps : [];
   const previewRows: string[][] = rowMaps.map((m) =>
     m && typeof m === 'object' && Array.isArray((m as { cells?: unknown }).cells)
-      ? ((m as { cells: unknown[] }).cells).map((c) => String(c ?? ''))
+      ? (m as { cells: unknown[] }).cells.map((c) => String(c ?? ''))
       : []
   );
   return {
@@ -220,6 +289,7 @@ function safeVaultScope(val: unknown): VaultEntryScope {
 }
 
 function buildLedgerEntryCreatePayload(
+  spaceId: string,
   row: LedgerRow,
   clientId: string,
   assignedEmail: string,
@@ -232,6 +302,7 @@ function buildLedgerEntryCreatePayload(
     : 'PENDING';
   const safeAuditNote = isAdmin ? clampStr(row.auditNote ?? '', 500) : '';
   const payload: Record<string, unknown> = {
+    spaceId,
     clientDirectoryId: clientId,
     assignedEmail: clampStr(assignedEmail.toLowerCase(), 160),
     entryKind,
@@ -326,235 +397,508 @@ function buildLedgerEntryUpdatePayload(
 }
 
 // ----------------------------------------------------------------------------
-// Auth Profile Resolution & Local-to-Cloud One-Time Bootstrap Migration
+// Central Cloud Authentication, Bootstrap & Password Management
 // ----------------------------------------------------------------------------
 
-export async function resolveFirebaseUserProfile(fbUser: FirebaseUser): Promise<UserProfile> {
+interface LocalStoredUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'admin' | 'client';
+  clientDirectoryId: string | null;
+  passwordHash: string;
+  passwordSalt: string;
+}
+
+export async function signInCentralCloud(
+  identifier: string,
+  password: string
+): Promise<UserProfile> {
+  const normalized = normalizeAccountUsername(identifier);
+  if (!normalized) {
+    throw new Error('Username is required.');
+  }
+  const rateKey = `central_login:${normalized}`;
+  assertWithinRateLimit(rateKey, AUTH_RATE_LIMIT);
+
+  const accountId = await computePortalAccountId(normalized);
+  const accountPath = `portalAccounts/${accountId}`;
+
+  let snap;
   try {
-    await fbUser.getIdToken();
-  } catch {
-    throw new Error('CLOUD_AUTH_EXPIRED');
-  }
-  if (!auth.currentUser || auth.currentUser.uid !== fbUser.uid) {
-    throw new Error('CLOUD_AUTH_EXPIRED');
-  }
-
-  const uid = sanitizeDocId(fbUser.uid, 'user');
-  const rawEmail =
-    fbUser.email ||
-    fbUser.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email ||
-    '';
-  const email = clampStr(rawEmail.trim().toLowerCase(), 160);
-  const fullName = clampStr(fbUser.displayName || email || 'User', 200);
-  const isBootstrappedAdmin = email === BOOTSTRAPPED_ADMIN_EMAIL && fbUser.emailVerified;
-
-  let isAdminGrant = isBootstrappedAdmin;
-  if (!isAdminGrant && fbUser.emailVerified) {
-    try {
-      const adminSnap = await getDoc(doc(db, 'admins', uid));
-      isAdminGrant = adminSnap.exists();
-    } catch {
-      isAdminGrant = false;
-    }
-  }
-
-  let matchedInvite: { inviteId: string; clientDirectoryId: string } | null = null;
-  if (!isAdminGrant && email && fbUser.emailVerified) {
-    const invitesPath = 'clientInvites';
-    try {
-      const inviteQ = query(collection(db, invitesPath), where('email', '==', email), limit(1));
-      const inviteSnap = await getDocs(inviteQ);
-      if (!inviteSnap.empty) {
-        const d = inviteSnap.docs[0];
-        matchedInvite = {
-          inviteId: d.id,
-          clientDirectoryId: String(d.data().clientDirectoryId ?? ''),
-        };
-      }
-    } catch (err) {
-      if (!auth.currentUser) {
-        throw new Error('CLOUD_AUTH_EXPIRED');
-      }
-      handleFirestoreError(err, OperationType.LIST, invitesPath);
-    }
-  }
-
-  const userPath = `users/${uid}`;
-  let existingData: DocumentData | null = null;
-  try {
-    const snap = await getDoc(doc(db, 'users', uid));
-    if (snap.exists()) existingData = snap.data();
+    snap = await getDoc(doc(db, 'portalAccounts', accountId));
   } catch (err) {
-    if (!auth.currentUser) {
-      throw new Error('CLOUD_AUTH_EXPIRED');
-    }
-    handleFirestoreError(err, OperationType.GET, userPath);
+    handleFirestoreError(err, OperationType.GET, accountPath);
   }
 
-  const desiredRole: UserRole = isAdminGrant ? 'admin' : 'client';
-  let existingDirId = existingData?.clientDirectoryId ? String(existingData.clientDirectoryId) : null;
+  // First-time Admin bootstrap into Central Cloud Sync Space
+  if (!snap.exists()) {
+    if (accountId !== BOOTSTRAPPED_ADMIN_ACCOUNT_ID) {
+      recordRateLimitFailure(rateKey, AUTH_RATE_LIMIT);
+      throw new Error('Invalid username or password.');
+    }
 
-  // Verify any pre-existing non-admin directory still exists & belongs to this user
-  if (!isAdminGrant && existingDirId && !matchedInvite) {
+    const localUsers = safeLoadJson<LocalStoredUser[]>('nasher_portal_users_v1', []);
+    const localAdmin = localUsers.find((u) => u.role === 'admin');
+    const hashToCheck = localAdmin?.passwordHash || BOOTSTRAPPED_ADMIN_HASH;
+    const saltToCheck = localAdmin?.passwordSalt || BOOTSTRAPPED_ADMIN_SALT;
+
+    const valid = await verifyPassword(password, hashToCheck, saltToCheck);
+    if (!valid) {
+      recordRateLimitFailure(rateKey, AUTH_RATE_LIMIT);
+      throw new Error('Invalid username or password.');
+    }
+    clearRateLimit(rateKey);
+
+    const spaceId = `cs_${randomHex(32)}`;
+    const { publicKeyB64, privateKeyB64 } = await generateAdminKeyPair();
+    const editSecret = randomHex(32);
+    const editCommitHash = await sha256Hex(editSecret);
+    const adminEncryptedSecret = await encryptWithAdminPublicKey(publicKeyB64, editSecret);
+    const { hash: passwordHash, salt: passwordSalt } = await hashPassword(password);
+
+    const secretPayload: WrappedAccountSecrets = {
+      spaceId,
+      clientDirectoryId: null,
+      editSecret,
+      adminPrivateKeyB64: privateKeyB64,
+    };
+    const wrapped = await encryptSecretWithPassword(JSON.stringify(secretPayload), password);
+
+    const fullName = localAdmin?.fullName || 'Noverben P. Bachiller, CPA';
+
     try {
-      const dirSnap = await getDoc(doc(db, 'clientDirectories', existingDirId));
-      const dirEmail = dirSnap.exists()
-        ? String(dirSnap.data().assignedEmail ?? '').trim().toLowerCase()
-        : '';
-      if (!dirSnap.exists() || dirEmail !== email) {
-        existingDirId = null;
-      }
+      await setDoc(doc(db, 'cloudSpaces', spaceId), {
+        spaceId,
+        name: 'NPB CPA Central Ledger Cloud',
+        adminPublicKeyB64: publicKeyB64,
+        adminAccountId: accountId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `cloudSpaces/${spaceId}`);
+    }
+
+    try {
+      await setDoc(doc(db, 'portalAccounts', accountId), {
+        accountId,
+        username: BOOTSTRAPPED_ADMIN_USERNAME,
+        fullName,
+        role: 'admin',
+        status: 'active',
+        clientDirectoryId: null,
+        spaceId,
+        passwordHash,
+        passwordSalt,
+        wrapSalt: wrapped.wrapSalt,
+        wrappedIv: wrapped.wrappedIv,
+        wrappedVaultKey: wrapped.wrappedVaultKey,
+        editCommitHash,
+        adminEncryptedSecret,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, accountPath);
+    }
+
+    const nowIso = new Date().toISOString();
+    const profile: UserProfile = {
+      id: accountId,
+      email: BOOTSTRAPPED_ADMIN_USERNAME,
+      fullName,
+      role: 'admin',
+      clientDirectoryId: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setActiveCloudSession({
+      accountId,
+      user: profile,
+      spaceId,
+      editSecret,
+      adminPublicKeyB64: publicKeyB64,
+      adminPrivateKeyB64: privateKeyB64,
+    });
+
+    try {
+      await migrateLocalPreviewDataToCloudIfEmpty(accountId, spaceId);
     } catch {
-      existingDirId = null;
+      // Non-fatal if migration was already completed or no local clients exist
+    }
+
+    return profile;
+  }
+
+  // Existing Central Cloud account sign-in
+  const data = snap.data();
+  if (data.status !== 'active') {
+    recordRateLimitFailure(rateKey, AUTH_RATE_LIMIT);
+    throw new Error('This account has been revoked by the administrator.');
+  }
+
+  const valid = await verifyPassword(
+    password,
+    String(data.passwordHash ?? ''),
+    String(data.passwordSalt ?? '')
+  );
+  if (!valid) {
+    recordRateLimitFailure(rateKey, AUTH_RATE_LIMIT);
+    throw new Error('Invalid username or password.');
+  }
+
+  let decryptedSecrets: WrappedAccountSecrets;
+  try {
+    const plain = await decryptSecretWithPassword(
+      String(data.wrappedVaultKey ?? ''),
+      String(data.wrappedIv ?? ''),
+      String(data.wrapSalt ?? ''),
+      password
+    );
+    decryptedSecrets = JSON.parse(plain) as WrappedAccountSecrets;
+  } catch {
+    throw new Error('Unable to unlock encrypted cloud sync keys for this account.');
+  }
+
+  const spaceId = decryptedSecrets.spaceId || String(data.spaceId ?? '');
+  if (!spaceId.startsWith('cs_')) {
+    throw new Error('Invalid Central Cloud Space reference.');
+  }
+
+  let adminPublicKeyB64 = '';
+  try {
+    const spaceSnap = await getDoc(doc(db, 'cloudSpaces', spaceId));
+    if (!spaceSnap.exists()) {
+      throw new Error('Central Cloud Space was not found.');
+    }
+    adminPublicKeyB64 = String(spaceSnap.data().adminPublicKeyB64 ?? '');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `cloudSpaces/${spaceId}`);
+  }
+
+  clearRateLimit(rateKey);
+
+  const profile: UserProfile = {
+    id: accountId,
+    email: String(data.username ?? normalized),
+    fullName: String(data.fullName ?? normalized),
+    role: data.role === 'admin' ? 'admin' : 'client',
+    clientDirectoryId: decryptedSecrets.clientDirectoryId ?? (data.clientDirectoryId ? String(data.clientDirectoryId) : null),
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+
+  setActiveCloudSession({
+    accountId,
+    user: profile,
+    spaceId,
+    editSecret: decryptedSecrets.editSecret,
+    adminPublicKeyB64,
+    adminPrivateKeyB64: decryptedSecrets.adminPrivateKeyB64,
+  });
+
+  if (profile.role === 'admin') {
+    try {
+      await migrateLocalPreviewDataToCloudIfEmpty(accountId, spaceId);
+    } catch {
+      // Non-fatal
     }
   }
 
-  let resolvedDirId = isAdminGrant
-    ? existingDirId
-    : matchedInvite?.clientDirectoryId || existingDirId || null;
+  return profile;
+}
 
-  if (!existingData) {
-    const createPayload: Record<string, unknown> = {
-      uid,
-      email,
-      fullName,
-      role: desiredRole,
-      clientDirectoryId: resolvedDirId,
+export function subscribePortalAccountCloud(
+  accountId: string,
+  onRevokedOrChanged: (status: 'active' | 'revoked', clientDirectoryId: string | null) => void
+): Unsubscribe {
+  const path = `portalAccounts/${accountId}`;
+  return onSnapshot(
+    doc(db, 'portalAccounts', accountId),
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      const status = d.status === 'active' ? 'active' : 'revoked';
+      const dirId = d.clientDirectoryId ? String(d.clientDirectoryId) : null;
+      onRevokedOrChanged(status, dirId);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+  );
+}
+
+export async function changeOwnPasswordCentralCloud(params: {
+  userId: string;
+  currentPassword: string;
+  newPassword: string;
+}): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.accountId !== params.userId) {
+    throw new Error('Unauthorized: you can only change your own password.');
+  }
+
+  const accountPath = `portalAccounts/${session.accountId}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'portalAccounts', session.accountId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, accountPath);
+  }
+
+  if (!snap.exists()) {
+    throw new Error('Cloud account record not found.');
+  }
+  const existing = snap.data();
+  const valid = await verifyPassword(
+    params.currentPassword,
+    String(existing.passwordHash ?? ''),
+    String(existing.passwordSalt ?? '')
+  );
+  if (!valid) {
+    throw new Error('Current password is incorrect.');
+  }
+
+  let decrypted: WrappedAccountSecrets;
+  try {
+    const plain = await decryptSecretWithPassword(
+      String(existing.wrappedVaultKey ?? ''),
+      String(existing.wrappedIv ?? ''),
+      String(existing.wrapSalt ?? ''),
+      params.currentPassword
+    );
+    decrypted = JSON.parse(plain) as WrappedAccountSecrets;
+  } catch {
+    throw new Error('Unable to decrypt current account keys.');
+  }
+
+  const oldEditSecret = decrypted.editSecret || session.editSecret;
+  const nextEditSecret = randomHex(32);
+  const nextCommitHash = await sha256Hex(nextEditSecret);
+  const nextAdminEncrypted = await encryptWithAdminPublicKey(
+    session.adminPublicKeyB64,
+    nextEditSecret
+  );
+  const { hash: passwordHash, salt: passwordSalt } = await hashPassword(params.newPassword);
+
+  const nextSecretPayload: WrappedAccountSecrets = {
+    spaceId: session.spaceId,
+    clientDirectoryId: session.user.clientDirectoryId,
+    editSecret: nextEditSecret,
+    ...(decrypted.adminPrivateKeyB64
+      ? { adminPrivateKeyB64: decrypted.adminPrivateKeyB64 }
+      : {}),
+  };
+  const wrapped = await encryptSecretWithPassword(
+    JSON.stringify(nextSecretPayload),
+    params.newPassword
+  );
+
+  try {
+    await updateDoc(doc(db, 'portalAccounts', session.accountId), {
+      passwordHash,
+      passwordSalt,
+      wrapSalt: wrapped.wrapSalt,
+      wrappedIv: wrapped.wrappedIv,
+      wrappedVaultKey: wrapped.wrappedVaultKey,
+      lastProofReveal: oldEditSecret,
+      editCommitHash: nextCommitHash,
+      adminEncryptedSecret: nextAdminEncrypted,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, accountPath);
+  }
+
+  setActiveCloudSession({
+    ...session,
+    editSecret: nextEditSecret,
+  });
+}
+
+async function revokeClientPortalAccountIfExists(
+  username: string,
+  expectedClientDirectoryId: string
+): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin' || !session.adminPrivateKeyB64) return;
+  const cleanUsername = normalizeAccountUsername(username);
+  if (!cleanUsername) return;
+  const accountId = await computePortalAccountId(cleanUsername);
+  if (accountId === BOOTSTRAPPED_ADMIN_ACCOUNT_ID) return;
+
+  const accountRef = doc(db, 'portalAccounts', accountId);
+  try {
+    const snap = await getDoc(accountRef);
+    if (!snap.exists()) return;
+    const data = snap.data();
+    if (
+      data.role !== 'client' ||
+      data.spaceId !== session.spaceId ||
+      data.clientDirectoryId !== expectedClientDirectoryId ||
+      data.status === 'revoked'
+    ) {
+      return;
+    }
+    const prevSecret = await decryptWithAdminPrivateKey(
+      session.adminPrivateKeyB64,
+      String(data.adminEncryptedSecret ?? '')
+    );
+    const nextSecret = randomHex(32);
+    const nextCommitHash = await sha256Hex(nextSecret);
+    const nextAdminEnc = await encryptWithAdminPublicKey(session.adminPublicKeyB64, nextSecret);
+
+    await updateDoc(accountRef, {
+      status: 'revoked',
+      clientDirectoryId: null,
+      wrapSalt: 'REVOKED',
+      wrappedIv: 'REVOKED',
+      wrappedVaultKey: 'REVOKED',
+      lastProofReveal: prevSecret,
+      editCommitHash: nextCommitHash,
+      adminEncryptedSecret: nextAdminEnc,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if already revoked or key mismatch
+  }
+}
+
+async function upsertClientPortalAccountCloud(params: {
+  username: string;
+  password: string;
+  companyName: string;
+  clientDirectoryId: string;
+}): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin' || !session.adminPrivateKeyB64) {
+    throw new Error('Administrator authorization required.');
+  }
+
+  const cleanUsername = normalizeAccountUsername(params.username);
+  if (!cleanUsername || cleanUsername.length < 2) {
+    throw new Error('Enter a valid client username (at least 2 characters).');
+  }
+  const accountId = await computePortalAccountId(cleanUsername);
+  if (accountId === BOOTSTRAPPED_ADMIN_ACCOUNT_ID) {
+    throw new Error('That username is reserved for the firm administrator.');
+  }
+
+  const accountRef = doc(db, 'portalAccounts', accountId);
+  const accountPath = `portalAccounts/${accountId}`;
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(accountRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, accountPath);
+  }
+
+  if (existingSnap.exists()) {
+    const existing = existingSnap.data();
+    if (
+      existing.status === 'active' &&
+      existing.clientDirectoryId &&
+      existing.clientDirectoryId !== params.clientDirectoryId
+    ) {
+      throw new Error(`Username "${cleanUsername}" is already assigned to another client directory.`);
+    }
+
+    // If password is blank and account already points to this directory & is active, keep existing password
+    if (!params.password && existing.status === 'active' && existing.clientDirectoryId === params.clientDirectoryId) {
+      return;
+    }
+    if (params.password.length < 8) {
+      throw new Error('Client login password must be at least 8 characters.');
+    }
+
+    const prevEditSecret = await decryptWithAdminPrivateKey(
+      session.adminPrivateKeyB64,
+      String(existing.adminEncryptedSecret ?? '')
+    );
+    const nextEditSecret = randomHex(32);
+    const nextCommitHash = await sha256Hex(nextEditSecret);
+    const nextAdminEnc = await encryptWithAdminPublicKey(session.adminPublicKeyB64, nextEditSecret);
+    const { hash: passwordHash, salt: passwordSalt } = await hashPassword(params.password);
+    const wrapped = await encryptSecretWithPassword(
+      JSON.stringify({
+        spaceId: session.spaceId,
+        clientDirectoryId: params.clientDirectoryId,
+        editSecret: nextEditSecret,
+      } satisfies WrappedAccountSecrets),
+      params.password
+    );
+
+    try {
+      await updateDoc(accountRef, {
+        fullName: clampStr(params.companyName, 200),
+        status: 'active',
+        clientDirectoryId: params.clientDirectoryId,
+        passwordHash,
+        passwordSalt,
+        wrapSalt: wrapped.wrapSalt,
+        wrappedIv: wrapped.wrappedIv,
+        wrappedVaultKey: wrapped.wrappedVaultKey,
+        lastProofReveal: prevEditSecret,
+        editCommitHash: nextCommitHash,
+        adminEncryptedSecret: nextAdminEnc,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, accountPath);
+    }
+    return;
+  }
+
+  if (params.password.length < 8) {
+    throw new Error('Client login password must be at least 8 characters.');
+  }
+
+  const editSecret = randomHex(32);
+  const editCommitHash = await sha256Hex(editSecret);
+  const adminEncryptedSecret = await encryptWithAdminPublicKey(
+    session.adminPublicKeyB64,
+    editSecret
+  );
+  const { hash: passwordHash, salt: passwordSalt } = await hashPassword(params.password);
+  const wrapped = await encryptSecretWithPassword(
+    JSON.stringify({
+      spaceId: session.spaceId,
+      clientDirectoryId: params.clientDirectoryId,
+      editSecret,
+    } satisfies WrappedAccountSecrets),
+    params.password
+  );
+
+  try {
+    await setDoc(accountRef, {
+      accountId,
+      username: clampStr(cleanUsername, 160),
+      fullName: clampStr(params.companyName, 200),
+      role: 'client',
+      status: 'active',
+      clientDirectoryId: params.clientDirectoryId,
+      spaceId: session.spaceId,
+      passwordHash,
+      passwordSalt,
+      wrapSalt: wrapped.wrapSalt,
+      wrappedIv: wrapped.wrappedIv,
+      wrappedVaultKey: wrapped.wrappedVaultKey,
+      editCommitHash,
+      adminEncryptedSecret,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-    if (matchedInvite?.inviteId && resolvedDirId) {
-      createPayload.inviteId = matchedInvite.inviteId;
-    }
-    try {
-      await setDoc(doc(db, 'users', uid), createPayload);
-      return {
-        id: uid,
-        email,
-        fullName,
-        role: desiredRole,
-        clientDirectoryId: resolvedDirId,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-    } catch (err) {
-      if (!auth.currentUser) {
-        throw new Error('CLOUD_AUTH_EXPIRED');
-      }
-      // Recover cleanly if a concurrent tab/listener created users/{uid} milliseconds earlier
-      try {
-        const raceSnap = await getDoc(doc(db, 'users', uid));
-        if (raceSnap.exists()) {
-          existingData = raceSnap.data();
-          const racedDirId = existingData.clientDirectoryId
-            ? String(existingData.clientDirectoryId)
-            : null;
-          resolvedDirId = isAdminGrant
-            ? racedDirId
-            : matchedInvite?.clientDirectoryId || racedDirId || null;
-        } else {
-          handleFirestoreError(err, OperationType.CREATE, userPath);
-        }
-      } catch {
-        if (!auth.currentUser) {
-          throw new Error('CLOUD_AUTH_EXPIRED');
-        }
-        handleFirestoreError(err, OperationType.CREATE, userPath);
-      }
-    }
-  }
-
-  const storedDirId = existingData.clientDirectoryId ? String(existingData.clientDirectoryId) : null;
-  if (
-    !isAdminGrant &&
-    matchedInvite?.clientDirectoryId &&
-    matchedInvite?.inviteId &&
-    storedDirId !== matchedInvite.clientDirectoryId
-  ) {
-    try {
-      await updateDoc(doc(db, 'users', uid), {
-        fullName,
-        clientDirectoryId: matchedInvite.clientDirectoryId,
-        inviteId: matchedInvite.inviteId,
-        updatedAt: serverTimestamp(),
-      });
-      resolvedDirId = matchedInvite.clientDirectoryId;
-    } catch (err) {
-      if (!auth.currentUser) {
-        throw new Error('CLOUD_AUTH_EXPIRED');
-      }
-      handleFirestoreError(err, OperationType.UPDATE, userPath);
-    }
-  } else if (!isAdminGrant && storedDirId && resolvedDirId === null) {
-    try {
-      await updateDoc(doc(db, 'users', uid), {
-        fullName,
-        clientDirectoryId: null,
-        inviteId: null,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      if (!auth.currentUser) {
-        throw new Error('CLOUD_AUTH_EXPIRED');
-      }
-      handleFirestoreError(err, OperationType.UPDATE, userPath);
-    }
-  } else if (isAdminGrant && existingData.role !== 'admin') {
-    try {
-      await updateDoc(doc(db, 'users', uid), {
-        role: 'admin',
-        fullName,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      if (!auth.currentUser) {
-        throw new Error('CLOUD_AUTH_EXPIRED');
-      }
-      handleFirestoreError(err, OperationType.UPDATE, userPath);
-    }
-  }
-
-  return {
-    id: uid,
-    email: String(existingData.email ?? email),
-    fullName: String(existingData.fullName ?? fullName),
-    role: isAdminGrant ? 'admin' : existingData.role === 'admin' ? 'admin' : 'client',
-    clientDirectoryId: resolvedDirId,
-    createdAt: toIsoString(existingData.createdAt),
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-export async function fetchFirebaseUserProfileById(userId: string): Promise<UserProfile | null> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) return null;
-  try {
-    await currentUser.getIdToken();
-  } catch {
-    return null;
-  }
-  if (!auth.currentUser) return null;
-
-  const cleanId = sanitizeDocId(userId);
-  const path = `users/${cleanId}`;
-  try {
-    const snap = await getDoc(doc(db, 'users', cleanId));
-    if (!snap.exists()) return null;
-    const d = snap.data();
-    return {
-      id: snap.id,
-      email: String(d.email ?? ''),
-      fullName: String(d.fullName ?? ''),
-      role: d.role === 'admin' ? 'admin' : 'client',
-      clientDirectoryId: d.clientDirectoryId ? String(d.clientDirectoryId) : null,
-      createdAt: toIsoString(d.createdAt),
-      updatedAt: toIsoString(d.updatedAt),
-    };
+    });
   } catch (err) {
-    if (!auth.currentUser) return null;
-    handleFirestoreError(err, OperationType.GET, path);
+    handleFirestoreError(err, OperationType.CREATE, accountPath);
   }
 }
+
+// ----------------------------------------------------------------------------
+// Local-to-Cloud One-Time & Manual Sync Migration
+// ----------------------------------------------------------------------------
 
 export interface PendingLocalPreviewSummary {
   clientCount: number;
@@ -566,6 +910,7 @@ export interface PendingLocalPreviewSummary {
 async function migrateLocalClientRecordsToCloud(
   c: ClientProfile,
   adminUid: string,
+  spaceId: string,
   metaMap: Record<string, { tradeName?: string; taxClassification?: TaxClassification; storageQuotaBytes?: number }>,
   localVaultFiles: VaultXlsxFile[]
 ): Promise<boolean> {
@@ -588,6 +933,7 @@ async function migrateLocalClientRecordsToCloud(
       : DEFAULT_YEAR_COVER;
 
   const dirPayload = {
+    spaceId,
     slug: sanitizeDocId(c.slug || slugifyClientName(c.name), 'client').slice(0, 80),
     companyName: clampStr(c.name || 'CLIENT', 200) || 'CLIENT',
     tradeName: clampStr(meta.tradeName ?? '', 200),
@@ -608,10 +954,11 @@ async function migrateLocalClientRecordsToCloud(
     updatedAt: serverTimestamp(),
   };
 
+  const dirPath = `cloudSpaces/${spaceId}/clientDirectories/${clientId}`;
   try {
-    await setDoc(doc(db, 'clientDirectories', clientId), dirPayload);
+    await setDoc(doc(db, 'cloudSpaces', spaceId, 'clientDirectories', clientId), dirPayload);
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `clientDirectories/${clientId}`);
+    handleFirestoreError(err, OperationType.CREATE, dirPath);
   }
 
   const allRows: Array<{ kind: LedgerEntryKind; row: LedgerRow }> = [
@@ -620,7 +967,6 @@ async function migrateLocalClientRecordsToCloud(
     ...localExpenses.map((r) => ({ kind: 'EXPENSE' as const, row: r })),
   ];
 
-  // Deduplicate rows by id if both purchasesRows and localExpenses held identical ids
   const seenRowIds = new Set<string>();
   const dedupedRows = allRows.filter((item) => {
     const id = sanitizeDocId(item.row.id, 'row');
@@ -629,22 +975,21 @@ async function migrateLocalClientRecordsToCloud(
     return true;
   });
 
-  // Write rows in batches of 400
   for (let i = 0; i < dedupedRows.length; i += 400) {
     const chunk = dedupedRows.slice(i, i + 400);
     const batch = writeBatch(db);
     for (const item of chunk) {
       const entryId = sanitizeDocId(item.row.id, 'row');
-      const ref = doc(db, 'clientDirectories', clientId, 'ledgerEntries', entryId);
+      const ref = doc(db, 'cloudSpaces', spaceId, 'clientDirectories', clientId, 'ledgerEntries', entryId);
       batch.set(
         ref,
-        buildLedgerEntryCreatePayload(item.row, clientId, '', item.kind, adminUid, true)
+        buildLedgerEntryCreatePayload(spaceId, item.row, clientId, '', item.kind, adminUid, true)
       );
     }
     try {
       await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `clientDirectories/${clientId}/ledgerEntries`);
+      handleFirestoreError(err, OperationType.WRITE, `${dirPath}/ledgerEntries`);
     }
   }
 
@@ -655,8 +1000,17 @@ async function migrateLocalClientRecordsToCloud(
     for (const t of chunk) {
       const digits = normalizeTinDigits(t.digits || t.tin);
       if (!digits) continue;
-      const tinRef = doc(db, 'clientDirectories', clientId, 'tinDirectory', sanitizeDocId(digits, 'tin'));
+      const tinRef = doc(
+        db,
+        'cloudSpaces',
+        spaceId,
+        'clientDirectories',
+        clientId,
+        'tinDirectory',
+        sanitizeDocId(digits, 'tin')
+      );
       batch.set(tinRef, {
+        spaceId,
         clientDirectoryId: clientId,
         assignedEmail: '',
         tin: clampStr(t.tin, 32),
@@ -679,7 +1033,7 @@ async function migrateLocalClientRecordsToCloud(
     try {
       await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `clientDirectories/${clientId}/tinDirectory`);
+      handleFirestoreError(err, OperationType.WRITE, `${dirPath}/tinDirectory`);
     }
   }
 
@@ -687,28 +1041,34 @@ async function migrateLocalClientRecordsToCloud(
   for (const vf of matchingVault) {
     const vfId = sanitizeDocId(vf.id, 'vault');
     try {
-      await setDoc(doc(db, 'clientDirectories', clientId, 'vaultFiles', vfId), {
-        clientDirectoryId: clientId,
-        assignedEmail: '',
-        fileName: clampStr((vf.fileName || '').replace(/\.\./g, ''), 255) || 'workbook.xlsx',
-        storagePath: clampStr((vf.storagePath || '').replace(/\.\./g, '').replace(/^\/+/, ''), 512) || `${clientId}/workbook.xlsx`,
-        bucketName: 'ledger-vault',
-        sizeBytes: Math.max(0, Math.round(Number(vf.sizeBytes || 0))),
-        taxYear: clampStr(vf.taxYear, 16),
-        taxPeriod: clampStr(vf.taxPeriod, 64),
-        entryScope: safeVaultScope(vf.entryScope),
-        sheetName: clampStr(vf.sheetName ?? '', 128),
-        previewHeaders: (vf.previewHeaders ?? []).slice(0, 100).map((h) => clampStr(h, 200)),
-        previewRowMaps: (vf.previewRows ?? []).slice(0, 25).map((r) => ({
-          cells: (Array.isArray(r) ? r : []).slice(0, 100).map((cell) => clampStr(cell, 500)),
-        })),
-        uploadedBy: clampStr(adminUid, 128) || 'admin',
-        uploadedByEmail: clampStr(vf.uploadedByEmail ?? '', 160),
-        notes: clampStr(vf.notes ?? '', 500),
-        createdBy: adminUid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'cloudSpaces', spaceId, 'clientDirectories', clientId, 'vaultFiles', vfId),
+        {
+          spaceId,
+          clientDirectoryId: clientId,
+          assignedEmail: '',
+          fileName: clampStr((vf.fileName || '').replace(/\.\./g, ''), 255) || 'workbook.xlsx',
+          storagePath:
+            clampStr((vf.storagePath || '').replace(/\.\./g, '').replace(/^\/+/, ''), 512) ||
+            `${clientId}/workbook.xlsx`,
+          bucketName: 'ledger-vault',
+          sizeBytes: Math.max(0, Math.round(Number(vf.sizeBytes || 0))),
+          taxYear: clampStr(vf.taxYear, 16),
+          taxPeriod: clampStr(vf.taxPeriod, 64),
+          entryScope: safeVaultScope(vf.entryScope),
+          sheetName: clampStr(vf.sheetName ?? '', 128),
+          previewHeaders: (vf.previewHeaders ?? []).slice(0, 100).map((h) => clampStr(h, 200)),
+          previewRowMaps: (vf.previewRows ?? []).slice(0, 25).map((r) => ({
+            cells: (Array.isArray(r) ? r : []).slice(0, 100).map((cell) => clampStr(cell, 500)),
+          })),
+          uploadedBy: clampStr(adminUid, 128) || 'admin',
+          uploadedByEmail: clampStr(vf.uploadedByEmail ?? '', 160),
+          notes: clampStr(vf.notes ?? '', 500),
+          createdBy: adminUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }
+      );
       const localBlob = await readLocalVaultBlob(vf.storagePath);
       if (localBlob && localBlob.size > 0) {
         await uploadVaultFileChunksCloud({
@@ -720,14 +1080,16 @@ async function migrateLocalClientRecordsToCloud(
         });
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `clientDirectories/${clientId}/vaultFiles/${vfId}`);
+      handleFirestoreError(err, OperationType.CREATE, `${dirPath}/vaultFiles/${vfId}`);
     }
   }
 
   return true;
 }
 
-function getUnsyncedLocalClients(cloudDirs: Pick<ClientDirectory, 'id' | 'companyName' | 'tin'>[]): ClientProfile[] {
+function getUnsyncedLocalClients(
+  cloudDirs: Pick<ClientDirectory, 'id' | 'companyName' | 'tin'>[]
+): ClientProfile[] {
   const rawLocalClients = safeLoadJson<ClientProfile[]>(REGISTRY_KEYS.CLIENTS, []);
   const localClients = Array.isArray(rawLocalClients)
     ? rawLocalClients.filter((c) => !isLegacySampleClient(c))
@@ -773,6 +1135,7 @@ export async function syncLocalPreviewClientsToCloud(
   adminUid: string,
   cloudDirs: Pick<ClientDirectory, 'id' | 'companyName' | 'tin'>[]
 ): Promise<number> {
+  const session = requireActiveCloudSession();
   const pendingClients = getUnsyncedLocalClients(cloudDirs);
   if (pendingClients.length === 0) return 0;
   const metaMap = safeLoadJson<
@@ -783,17 +1146,29 @@ export async function syncLocalPreviewClientsToCloud(
   );
   let migratedCount = 0;
   for (const c of pendingClients) {
-    const ok = await migrateLocalClientRecordsToCloud(c, adminUid, metaMap, localVaultFiles);
+    const ok = await migrateLocalClientRecordsToCloud(
+      c,
+      adminUid,
+      session.spaceId,
+      metaMap,
+      localVaultFiles
+    );
     if (ok) migratedCount++;
   }
   return migratedCount;
 }
 
-export async function migrateLocalPreviewDataToCloudIfEmpty(adminUid: string): Promise<number> {
-  const dirsPath = 'clientDirectories';
+export async function migrateLocalPreviewDataToCloudIfEmpty(
+  adminUid: string,
+  spaceIdOverride?: string
+): Promise<number> {
+  const spaceId = spaceIdOverride || requireActiveCloudSession().spaceId;
+  const dirsPath = `cloudSpaces/${spaceId}/clientDirectories`;
   let existingDirsSnap;
   try {
-    existingDirsSnap = await getDocs(query(collection(db, dirsPath), limit(1)));
+    existingDirsSnap = await getDocs(
+      query(collection(db, dirsPath), where('spaceId', '==', spaceId), limit(1))
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, dirsPath);
   }
@@ -806,18 +1181,22 @@ export async function migrateLocalPreviewDataToCloudIfEmpty(adminUid: string): P
 // Client Directories CRUD + Realtime Listeners
 // ----------------------------------------------------------------------------
 
-export async function listClientDirectoriesCloud(sessionUser: UserProfile): Promise<ClientDirectory[]> {
-  const path = 'clientDirectories';
+export async function listClientDirectoriesCloud(
+  sessionUser: UserProfile
+): Promise<ClientDirectory[]> {
+  const session = requireActiveCloudSession();
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories`;
   try {
-    const q =
-      sessionUser.role === 'admin'
-        ? query(collection(db, path), orderBy('createdAt', 'desc'))
-        : query(
-            collection(db, path),
-            where('assignedEmail', '==', sessionUser.email.toLowerCase())
-          );
+    if (sessionUser.role !== 'admin') {
+      if (!sessionUser.clientDirectoryId) return [];
+      const single = await getClientDirectoryByIdCloud(sessionUser.clientDirectoryId);
+      return single ? [single] : [];
+    }
+    const q = query(collection(db, path), where('spaceId', '==', session.spaceId));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => mapDirectoryDoc(d.id, d.data()));
+    return snap.docs
+      .map((d) => mapDirectoryDoc(d.id, d.data()))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -827,18 +1206,25 @@ export function subscribeClientDirectoriesCloud(
   sessionUser: UserProfile,
   onData: (dirs: ClientDirectory[]) => void
 ): Unsubscribe {
-  const path = 'clientDirectories';
-  const q =
-    sessionUser.role === 'admin'
-      ? query(collection(db, path), orderBy('createdAt', 'desc'))
-      : query(
-          collection(db, path),
-          where('assignedEmail', '==', sessionUser.email.toLowerCase())
-        );
+  const session = requireActiveCloudSession();
+  if (sessionUser.role !== 'admin') {
+    if (!sessionUser.clientDirectoryId) {
+      onData([]);
+      return () => undefined;
+    }
+    return subscribeClientDirectoryCloud(sessionUser.clientDirectoryId, (dir) => {
+      onData(dir ? [dir] : []);
+    });
+  }
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories`;
+  const q = query(collection(db, path), where('spaceId', '==', session.spaceId));
   return onSnapshot(
     q,
     (snap) => {
-      onData(snap.docs.map((d) => mapDirectoryDoc(d.id, d.data())));
+      const sorted = snap.docs
+        .map((d) => mapDirectoryDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onData(sorted);
     },
     (err) => {
       handleFirestoreError(err, OperationType.LIST, path);
@@ -846,11 +1232,14 @@ export function subscribeClientDirectoriesCloud(
   );
 }
 
-export async function getClientDirectoryByIdCloud(clientId: string): Promise<ClientDirectory | null> {
+export async function getClientDirectoryByIdCloud(
+  clientId: string
+): Promise<ClientDirectory | null> {
+  const session = requireActiveCloudSession();
   const cleanId = sanitizeDocId(clientId);
-  const path = `clientDirectories/${cleanId}`;
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}`;
   try {
-    const snap = await getDoc(doc(db, 'clientDirectories', cleanId));
+    const snap = await getDoc(doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId));
     if (!snap.exists()) return null;
     return mapDirectoryDoc(snap.id, snap.data());
   } catch (err) {
@@ -862,10 +1251,11 @@ export function subscribeClientDirectoryCloud(
   clientId: string,
   onUpdate: (dir: ClientDirectory | null) => void
 ): Unsubscribe {
+  const session = requireActiveCloudSession();
   const cleanId = sanitizeDocId(clientId);
-  const path = `clientDirectories/${cleanId}`;
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}`;
   return onSnapshot(
-    doc(db, 'clientDirectories', cleanId),
+    doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId),
     (snap) => {
       onUpdate(snap.exists() ? mapDirectoryDoc(snap.id, snap.data()) : null);
     },
@@ -883,26 +1273,46 @@ export async function createClientDirectoryCloud(params: {
   taxClassification: TaxClassification;
   assignLogin: boolean;
   email?: string;
+  password?: string;
   adminUid: string;
 }): Promise<{ directory: ClientDirectory; credentialNotice?: string }> {
+  const session = requireActiveCloudSession();
   const cleanCompany = clampStr(params.companyName, 200).toUpperCase();
   const cleanTrade = clampStr(params.tradeName, 200).toUpperCase();
   const formattedTin = clampStr(formatTin(normalizeTinDigits(params.tin)) || params.tin, 32);
   const cleanRdo = clampStr(params.rdoCode, 24).toUpperCase();
-  const slug = sanitizeDocId(`${slugifyClientName(cleanCompany)}-${Date.now().toString(36).slice(-4)}`, 'client').slice(0, 80);
+  const slug = sanitizeDocId(
+    `${slugifyClientName(cleanCompany)}-${Date.now().toString(36).slice(-4)}`,
+    'client'
+  ).slice(0, 80);
   const clientId = generateFirestoreDocId('client');
-  const assignedEmail =
+  const assignedUsername =
     params.assignLogin && params.email
-      ? clampStr(params.email.trim().toLowerCase(), 160)
+      ? clampStr(normalizeAccountUsername(params.email), 160)
       : '';
+  const clientPassword = params.password ?? '';
 
-  if (assignedEmail && !assignedEmail.includes('@')) {
-    throw new Error('In Cloud Sync mode, enter the client’s Google email address (e.g. name@gmail.com).');
+  if (assignedUsername) {
+    if (assignedUsername.length < 2) {
+      throw new Error('Enter a valid client username (at least 2 characters).');
+    }
+    if (assignedUsername === BOOTSTRAPPED_ADMIN_USERNAME) {
+      throw new Error('That username is reserved for the firm administrator.');
+    }
+    if (clientPassword.length < 8) {
+      throw new Error('Client login password must be at least 8 characters.');
+    }
+    const existingAcctId = await computePortalAccountId(assignedUsername);
+    const existingSnap = await getDoc(doc(db, 'portalAccounts', existingAcctId));
+    if (existingSnap.exists() && existingSnap.data().status === 'active') {
+      throw new Error(`Username "${assignedUsername}" is already assigned to another account.`);
+    }
   }
 
-  const dirPath = `clientDirectories/${clientId}`;
+  const dirPath = `cloudSpaces/${session.spaceId}/clientDirectories/${clientId}`;
   try {
-    await setDoc(doc(db, 'clientDirectories', clientId), {
+    await setDoc(doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', clientId), {
+      spaceId: session.spaceId,
       slug,
       companyName: cleanCompany,
       tradeName: cleanTrade,
@@ -910,7 +1320,7 @@ export async function createClientDirectoryCloud(params: {
       rdoCode: cleanRdo,
       taxClassification: params.taxClassification,
       storageQuotaBytes: DEFAULT_QUOTA_BYTES,
-      assignedEmail,
+      assignedEmail: assignedUsername,
       accountTitles: DEFAULT_ACCOUNT_TITLES,
       monthCover: DEFAULT_MONTH_COVER,
       yearCover: DEFAULT_YEAR_COVER,
@@ -923,20 +1333,20 @@ export async function createClientDirectoryCloud(params: {
     handleFirestoreError(err, OperationType.CREATE, dirPath);
   }
 
-  if (assignedEmail) {
-    const inviteId = await sha256Hex(assignedEmail);
-    const invitePath = `clientInvites/${inviteId}`;
+  if (assignedUsername) {
     try {
-      await setDoc(doc(db, 'clientInvites', inviteId), {
-        email: assignedEmail,
-        clientDirectoryId: clientId,
+      await upsertClientPortalAccountCloud({
+        username: assignedUsername,
+        password: clientPassword,
         companyName: cleanCompany,
-        createdBy: params.adminUid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        clientDirectoryId: clientId,
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, invitePath);
+      // Rollback empty directory if credential creation fails
+      await deleteDoc(doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', clientId)).catch(
+        () => undefined
+      );
+      throw err;
     }
   }
 
@@ -951,77 +1361,76 @@ export async function createClientDirectoryCloud(params: {
       rdoCode: cleanRdo,
       taxClassification: params.taxClassification,
       storageQuotaBytes: DEFAULT_QUOTA_BYTES,
-      assignedEmail: assignedEmail || undefined,
+      assignedEmail: assignedUsername || undefined,
       createdAt: nowIso,
       updatedAt: nowIso,
     },
-    credentialNotice: assignedEmail
-      ? `Cloud Sync linked to ${assignedEmail}. The client can now sign in with Google using that email.`
+    credentialNotice: assignedUsername
+      ? `Cloud Sync account "${assignedUsername}" created. Client can sign in from any device.`
       : undefined,
   };
 }
 
-export async function assignClientEmailCloud(params: {
+export async function assignClientCredentialsCloud(params: {
   clientDirectoryId: string;
   companyName: string;
   email: string;
-  adminUid: string;
+  password?: string;
 }): Promise<string> {
+  const session = requireActiveCloudSession();
   const clientId = sanitizeDocId(params.clientDirectoryId);
-  const cleanEmail = clampStr(params.email.trim().toLowerCase(), 160);
-  if (!cleanEmail || !cleanEmail.includes('@')) {
-    throw new Error('In Cloud Sync mode, enter a valid Google email address for the client.');
+  const cleanUsername = clampStr(normalizeAccountUsername(params.email), 160);
+  if (!cleanUsername || cleanUsername.length < 2) {
+    throw new Error('Enter a valid client username (at least 2 characters).');
   }
 
-  const dirPath = `clientDirectories/${clientId}`;
+  const dirRef = doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', clientId);
+  const dirPath = `cloudSpaces/${session.spaceId}/clientDirectories/${clientId}`;
+  let previousAssignedUsername = '';
   try {
-    await updateDoc(doc(db, 'clientDirectories', clientId), {
-      assignedEmail: cleanEmail,
+    const existingDirSnap = await getDoc(dirRef);
+    if (existingDirSnap.exists()) {
+      previousAssignedUsername = normalizeAccountUsername(
+        String(existingDirSnap.data().assignedEmail ?? '')
+      );
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, dirPath);
+  }
+
+  if (previousAssignedUsername && previousAssignedUsername !== cleanUsername) {
+    await revokeClientPortalAccountIfExists(previousAssignedUsername, clientId);
+  }
+
+  await upsertClientPortalAccountCloud({
+    username: cleanUsername,
+    password: params.password ?? '',
+    companyName: params.companyName,
+    clientDirectoryId: clientId,
+  });
+
+  try {
+    await updateDoc(dirRef, {
+      assignedEmail: cleanUsername,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, dirPath);
   }
 
-  // Upsert invite mapping
-  const inviteId = await sha256Hex(cleanEmail);
-  const inviteRef = doc(db, 'clientInvites', inviteId);
-  const invitePath = `clientInvites/${inviteId}`;
-  try {
-    const existingInvite = await getDoc(inviteRef);
-    if (existingInvite.exists()) {
-      await updateDoc(inviteRef, {
-        email: cleanEmail,
-        clientDirectoryId: clientId,
-        companyName: clampStr(params.companyName, 200),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(inviteRef, {
-        email: cleanEmail,
-        clientDirectoryId: clientId,
-        companyName: clampStr(params.companyName, 200),
-        createdBy: params.adminUid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, invitePath);
-  }
-
-  // Sync assignedEmail onto subcollection documents (and vault file chunks) so client queries/rules work seamlessly
   const subcollections = ['ledgerEntries', 'tinDirectory', 'vaultFiles'] as const;
   for (const sub of subcollections) {
-    const subPath = `clientDirectories/${clientId}/${sub}`;
+    const subPath = `cloudSpaces/${session.spaceId}/clientDirectories/${clientId}/${sub}`;
     try {
-      const snap = await getDocs(collection(db, subPath));
+      const snap = await getDocs(
+        query(collection(db, subPath), where('spaceId', '==', session.spaceId))
+      );
       for (let i = 0; i < snap.docs.length; i += 400) {
         const chunk = snap.docs.slice(i, i + 400);
         const batch = writeBatch(db);
         chunk.forEach((d) => {
           batch.update(d.ref, {
-            assignedEmail: cleanEmail,
+            assignedEmail: cleanUsername,
             updatedAt: serverTimestamp(),
           });
         });
@@ -1029,13 +1438,15 @@ export async function assignClientEmailCloud(params: {
       }
       if (sub === 'vaultFiles') {
         for (const vfDoc of snap.docs) {
-          const chunksPath = `clientDirectories/${clientId}/vaultFiles/${vfDoc.id}/chunks`;
-          const chunksSnap = await getDocs(collection(db, chunksPath));
+          const chunksPath = `${subPath}/${vfDoc.id}/chunks`;
+          const chunksSnap = await getDocs(
+            query(collection(db, chunksPath), where('spaceId', '==', session.spaceId))
+          );
           for (let i = 0; i < chunksSnap.docs.length; i += 400) {
             const batch = writeBatch(db);
             chunksSnap.docs.slice(i, i + 400).forEach((cd) => {
               batch.update(cd.ref, {
-                assignedEmail: cleanEmail,
+                assignedEmail: cleanUsername,
                 updatedAt: serverTimestamp(),
               });
             });
@@ -1048,19 +1459,36 @@ export async function assignClientEmailCloud(params: {
     }
   }
 
-  return `Cloud Sync linked to ${cleanEmail}. Client can sign in with Google using that email.`;
+  return `Cloud Sync credentials updated for "${cleanUsername}". Client can sign in across any device.`;
 }
 
 export async function deleteClientDirectoryCloud(clientId: string): Promise<void> {
+  const session = requireActiveCloudSession();
   const cleanId = sanitizeDocId(clientId);
+  const dirPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}`;
 
-  // First delete vaultFiles chunks subcollections before deleting vaultFiles
-  const vaultPath = `clientDirectories/${cleanId}/vaultFiles`;
   try {
-    const vaultSnap = await getDocs(collection(db, vaultPath));
+    const dirSnap = await getDoc(doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId));
+    if (dirSnap.exists()) {
+      const assigned = String(dirSnap.data().assignedEmail ?? '');
+      if (assigned) {
+        await revokeClientPortalAccountIfExists(assigned, cleanId);
+      }
+    }
+  } catch {
+    // non-fatal before directory cleanup
+  }
+
+  const vaultPath = `${dirPath}/vaultFiles`;
+  try {
+    const vaultSnap = await getDocs(
+      query(collection(db, vaultPath), where('spaceId', '==', session.spaceId))
+    );
     for (const vfDoc of vaultSnap.docs) {
       const chunksPath = `${vaultPath}/${vfDoc.id}/chunks`;
-      const chunksSnap = await getDocs(collection(db, chunksPath));
+      const chunksSnap = await getDocs(
+        query(collection(db, chunksPath), where('spaceId', '==', session.spaceId))
+      );
       for (let i = 0; i < chunksSnap.docs.length; i += 400) {
         const batch = writeBatch(db);
         chunksSnap.docs.slice(i, i + 400).forEach((cd) => batch.delete(cd.ref));
@@ -1073,9 +1501,11 @@ export async function deleteClientDirectoryCloud(clientId: string): Promise<void
 
   const subcollections = ['ledgerEntries', 'tinDirectory', 'vaultFiles'] as const;
   for (const sub of subcollections) {
-    const subPath = `clientDirectories/${cleanId}/${sub}`;
+    const subPath = `${dirPath}/${sub}`;
     try {
-      const snap = await getDocs(collection(db, subPath));
+      const snap = await getDocs(
+        query(collection(db, subPath), where('spaceId', '==', session.spaceId))
+      );
       for (let i = 0; i < snap.docs.length; i += 400) {
         const chunk = snap.docs.slice(i, i + 400);
         const batch = writeBatch(db);
@@ -1088,21 +1518,7 @@ export async function deleteClientDirectoryCloud(clientId: string): Promise<void
   }
 
   try {
-    const invSnap = await getDocs(
-      query(collection(db, 'clientInvites'), where('clientDirectoryId', '==', cleanId))
-    );
-    if (!invSnap.empty) {
-      const batch = writeBatch(db);
-      invSnap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, 'clientInvites');
-  }
-
-  const dirPath = `clientDirectories/${cleanId}`;
-  try {
-    await deleteDoc(doc(db, 'clientDirectories', cleanId));
+    await deleteDoc(doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, dirPath);
   }
@@ -1125,27 +1541,19 @@ export interface CloudWorkspaceBundle {
 
 export async function loadClientLedgerBundleCloud(
   clientId: string,
-  sessionUser?: Pick<UserProfile, 'role' | 'email'>
+  _sessionUser?: Pick<UserProfile, 'role' | 'email'>
 ): Promise<CloudWorkspaceBundle> {
+  const session = requireActiveCloudSession();
   const cleanId = sanitizeDocId(clientId);
-  const dirPath = `clientDirectories/${cleanId}`;
-  const entriesPath = `clientDirectories/${cleanId}/ledgerEntries`;
-  const tinsPath = `clientDirectories/${cleanId}/tinDirectory`;
-  const isAdmin = sessionUser ? sessionUser.role === 'admin' : true;
-  const userEmail = (sessionUser?.email ?? '').trim().toLowerCase();
+  const dirPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}`;
+  const entriesPath = `${dirPath}/ledgerEntries`;
+  const tinsPath = `${dirPath}/tinDirectory`;
 
   try {
-    const entriesQ = isAdmin
-      ? collection(db, entriesPath)
-      : query(collection(db, entriesPath), where('assignedEmail', '==', userEmail));
-    const tinsQ = isAdmin
-      ? collection(db, tinsPath)
-      : query(collection(db, tinsPath), where('assignedEmail', '==', userEmail));
-
     const [dirSnap, entriesSnap, tinsSnap] = await Promise.all([
-      getDoc(doc(db, 'clientDirectories', cleanId)),
-      getDocs(entriesQ),
-      getDocs(tinsQ),
+      getDoc(doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId)),
+      getDocs(query(collection(db, entriesPath), where('spaceId', '==', session.spaceId))),
+      getDocs(query(collection(db, tinsPath), where('spaceId', '==', session.spaceId))),
     ]);
 
     const dirData = dirSnap.exists() ? dirSnap.data() : {};
@@ -1179,15 +1587,16 @@ export async function loadClientLedgerBundleCloud(
 export function subscribeClientLedgerBundleCloud(
   params: {
     clientId: string;
-    assignedEmail: string;
+    assignedEmail?: string;
     isAdmin: boolean;
   },
   onUpdate: (bundle: CloudWorkspaceBundle) => void
 ): Unsubscribe {
+  const session = requireActiveCloudSession();
   const cleanId = sanitizeDocId(params.clientId);
-  const dirPath = `clientDirectories/${cleanId}`;
-  const entriesPath = `clientDirectories/${cleanId}/ledgerEntries`;
-  const tinsPath = `clientDirectories/${cleanId}/tinDirectory`;
+  const dirPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}`;
+  const entriesPath = `${dirPath}/ledgerEntries`;
+  const tinsPath = `${dirPath}/tinDirectory`;
 
   let dirReady = false;
   let entriesReady = false;
@@ -1219,7 +1628,7 @@ export function subscribeClientLedgerBundleCloud(
   };
 
   const unsubDir = onSnapshot(
-    doc(db, 'clientDirectories', cleanId),
+    doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId),
     (snap) => {
       dirData = snap.exists() ? snap.data() : {};
       dirReady = true;
@@ -1228,15 +1637,8 @@ export function subscribeClientLedgerBundleCloud(
     (err) => handleFirestoreError(err, OperationType.GET, dirPath)
   );
 
-  const entriesQ = params.isAdmin
-    ? collection(db, entriesPath)
-    : query(
-        collection(db, entriesPath),
-        where('assignedEmail', '==', params.assignedEmail.toLowerCase())
-      );
-
   const unsubEntries = onSnapshot(
-    entriesQ,
+    query(collection(db, entriesPath), where('spaceId', '==', session.spaceId)),
     (snap) => {
       allEntries = snap.docs
         .map((d) => mapLedgerDoc(d.id, d.data()))
@@ -1247,15 +1649,8 @@ export function subscribeClientLedgerBundleCloud(
     (err) => handleFirestoreError(err, OperationType.LIST, entriesPath)
   );
 
-  const tinsQ = params.isAdmin
-    ? collection(db, tinsPath)
-    : query(
-        collection(db, tinsPath),
-        where('assignedEmail', '==', params.assignedEmail.toLowerCase())
-      );
-
   const unsubTins = onSnapshot(
-    tinsQ,
+    query(collection(db, tinsPath), where('spaceId', '==', session.spaceId)),
     (snap) => {
       tins = snap.docs.map((d) => mapTinDoc(d.id, d.data()));
       tinsReady = true;
@@ -1280,8 +1675,9 @@ export async function updateClientWorkspacePrefsCloud(
     customYears?: string[];
   }
 ): Promise<void> {
+  const session = requireActiveCloudSession();
   const cleanId = sanitizeDocId(clientId);
-  const path = `clientDirectories/${cleanId}`;
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}`;
   const payload: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
@@ -1304,7 +1700,7 @@ export async function updateClientWorkspacePrefsCloud(
       .filter(Boolean);
   }
   try {
-    await updateDoc(doc(db, 'clientDirectories', cleanId), payload);
+    await updateDoc(doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1318,11 +1714,11 @@ export async function upsertLedgerRowsCloud(params: {
   actorUid: string;
   isAdmin: boolean;
 }): Promise<LedgerRow[]> {
+  const session = requireActiveCloudSession();
   const cleanClientId = sanitizeDocId(params.clientId);
-  const entriesPath = `clientDirectories/${cleanClientId}/ledgerEntries`;
+  const entriesPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/ledgerEntries`;
   const normalizedRows: LedgerRow[] = [];
 
-  // Normalize IDs so every ID matches ^[a-zA-Z0-9_-]+$
   for (const r of params.rows) {
     const id =
       !r.id || r.id.startsWith('row-') || r.id.startsWith('imp-')
@@ -1340,11 +1736,12 @@ export async function upsertLedgerRowsCloud(params: {
     });
   }
 
-  // Resolve parent directory assignedEmail if not already known
   let resolvedEmail = params.assignedEmail.trim().toLowerCase();
   if (!resolvedEmail) {
     try {
-      const parentSnap = await getDoc(doc(db, 'clientDirectories', cleanClientId));
+      const parentSnap = await getDoc(
+        doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanClientId)
+      );
       if (parentSnap.exists()) {
         resolvedEmail = String(parentSnap.data().assignedEmail ?? '').toLowerCase();
       }
@@ -1353,7 +1750,6 @@ export async function upsertLedgerRowsCloud(params: {
     }
   }
 
-  // Upsert rows cleanly (create vs update depending on existence)
   if (normalizedRows.length <= 15) {
     for (const r of normalizedRows) {
       const ref = doc(db, entriesPath, r.id);
@@ -1366,6 +1762,7 @@ export async function upsertLedgerRowsCloud(params: {
           await setDoc(
             ref,
             buildLedgerEntryCreatePayload(
+              session.spaceId,
               r,
               cleanClientId,
               resolvedEmail,
@@ -1380,7 +1777,6 @@ export async function upsertLedgerRowsCloud(params: {
       }
     }
   } else {
-    // Bulk CSV import: write in batches of 400
     for (let i = 0; i < normalizedRows.length; i += 400) {
       const chunk = normalizedRows.slice(i, i + 400);
       const batch = writeBatch(db);
@@ -1389,6 +1785,7 @@ export async function upsertLedgerRowsCloud(params: {
         batch.set(
           ref,
           buildLedgerEntryCreatePayload(
+            session.spaceId,
             r,
             cleanClientId,
             resolvedEmail,
@@ -1406,9 +1803,8 @@ export async function upsertLedgerRowsCloud(params: {
     }
   }
 
-  // Also sync any valid TINs into the client's cloud tinDirectory
   const seenDigits = new Set<string>();
-  const tinPath = `clientDirectories/${cleanClientId}/tinDirectory`;
+  const tinPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/tinDirectory`;
   for (const r of normalizedRows) {
     const digits = normalizeTinDigits(r.tin);
     if (!digits || digits.length < 9 || seenDigits.has(digits) || !r.payor.trim()) continue;
@@ -1436,6 +1832,7 @@ export async function upsertLedgerRowsCloud(params: {
         await updateDoc(tinRef, fields);
       } else {
         await setDoc(tinRef, {
+          spaceId: session.spaceId,
           clientDirectoryId: cleanClientId,
           assignedEmail: clampStr(resolvedEmail, 160),
           ...fields,
@@ -1452,20 +1849,35 @@ export async function upsertLedgerRowsCloud(params: {
 }
 
 export async function deleteLedgerRowCloud(clientId: string, rowId: string): Promise<void> {
+  const session = requireActiveCloudSession();
   const cleanClientId = sanitizeDocId(clientId);
   const cleanRowId = sanitizeDocId(rowId);
-  const path = `clientDirectories/${cleanClientId}/ledgerEntries/${cleanRowId}`;
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/ledgerEntries/${cleanRowId}`;
   try {
-    await deleteDoc(doc(db, 'clientDirectories', cleanClientId, 'ledgerEntries', cleanRowId));
+    await deleteDoc(
+      doc(
+        db,
+        'cloudSpaces',
+        session.spaceId,
+        'clientDirectories',
+        cleanClientId,
+        'ledgerEntries',
+        cleanRowId
+      )
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
-export async function clearLedgerRowsPeriodCloud(clientId: string, idsToDelete: string[]): Promise<void> {
+export async function clearLedgerRowsPeriodCloud(
+  clientId: string,
+  idsToDelete: string[]
+): Promise<void> {
   if (idsToDelete.length === 0) return;
+  const session = requireActiveCloudSession();
   const cleanClientId = sanitizeDocId(clientId);
-  const path = `clientDirectories/${cleanClientId}/ledgerEntries`;
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/ledgerEntries`;
   for (let i = 0; i < idsToDelete.length; i += 400) {
     const chunk = idsToDelete.slice(i, i + 400);
     const batch = writeBatch(db);
@@ -1486,58 +1898,65 @@ export async function updateLedgerAuditStatusCloud(
   auditStatus: AuditStatus,
   auditNote = ''
 ): Promise<void> {
+  const session = requireActiveCloudSession();
   const cleanClientId = sanitizeDocId(clientId);
   const cleanRowId = sanitizeDocId(rowId);
-  const path = `clientDirectories/${cleanClientId}/ledgerEntries/${cleanRowId}`;
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/ledgerEntries/${cleanRowId}`;
   try {
-    await updateDoc(doc(db, 'clientDirectories', cleanClientId, 'ledgerEntries', cleanRowId), {
-      auditStatus,
-      auditNote: clampStr(auditNote, 500),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(
+      doc(
+        db,
+        'cloudSpaces',
+        session.spaceId,
+        'clientDirectories',
+        cleanClientId,
+        'ledgerEntries',
+        cleanRowId
+      ),
+      {
+        auditStatus,
+        auditNote: clampStr(auditNote, 500),
+        updatedAt: serverTimestamp(),
+      }
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
 // ----------------------------------------------------------------------------
-// Vault Files Metadata (Cloud Sync)
+// Vault Files Metadata & Binary Chunk Sync
 // ----------------------------------------------------------------------------
 
 export async function listVaultFilesCloud(
   sessionUser: UserProfile,
   clientDirectoryId?: string
 ): Promise<VaultXlsxFile[]> {
+  const session = requireActiveCloudSession();
   if (clientDirectoryId) {
     const cleanId = sanitizeDocId(clientDirectoryId);
-    const path = `clientDirectories/${cleanId}/vaultFiles`;
+    const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}/vaultFiles`;
     try {
-      const q =
-        sessionUser.role === 'admin'
-          ? query(collection(db, path), orderBy('createdAt', 'desc'))
-          : query(
-              collection(db, path),
-              where('assignedEmail', '==', sessionUser.email.toLowerCase())
-            );
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => mapVaultDoc(d.id, d.data()));
+      const snap = await getDocs(query(collection(db, path), where('spaceId', '==', session.spaceId)));
+      return snap.docs
+        .map((d) => mapVaultDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, path);
     }
   }
 
   const dirs = await listClientDirectoriesCloud(sessionUser);
-  const perDir = await Promise.all(
-    dirs.map((d) => listVaultFilesCloud(sessionUser, d.id))
-  );
+  const perDir = await Promise.all(dirs.map((d) => listVaultFilesCloud(sessionUser, d.id)));
   return perDir.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export function subscribeVaultFilesCloud(
-  sessionUser: UserProfile,
+  _sessionUser: UserProfile,
   directories: ClientDirectory[],
   onUpdate: (files: VaultXlsxFile[]) => void
 ): Unsubscribe {
+  const session = requireActiveCloudSession();
   if (directories.length === 0) {
     onUpdate([]);
     return () => undefined;
@@ -1553,14 +1972,8 @@ export function subscribeVaultFilesCloud(
 
   const unsubs = directories.map((dir) => {
     const cleanId = sanitizeDocId(dir.id);
-    const path = `clientDirectories/${cleanId}/vaultFiles`;
-    const q =
-      sessionUser.role === 'admin'
-        ? query(collection(db, path), orderBy('createdAt', 'desc'))
-        : query(
-            collection(db, path),
-            where('assignedEmail', '==', sessionUser.email.toLowerCase())
-          );
+    const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}/vaultFiles`;
+    const q = query(collection(db, path), where('spaceId', '==', session.spaceId));
     return onSnapshot(
       q,
       (snap) => {
@@ -1615,9 +2028,10 @@ export async function uploadVaultFileChunksCloud(params: {
   fileOrBlob: Blob;
   onProgress?: (percent: number, loadedBytes: number) => void;
 }): Promise<void> {
+  const session = requireActiveCloudSession();
   const cleanClientId = sanitizeDocId(params.clientId);
   const cleanFileId = sanitizeDocId(params.fileId, 'vault');
-  const chunksPath = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
+  const chunksPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
   const contentType = clampStr(
     params.fileOrBlob.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     128
@@ -1628,13 +2042,15 @@ export async function uploadVaultFileChunksCloud(params: {
 
   const totalChunks = Math.ceil(bytes.length / RAW_CHUNK_BYTES);
   if (totalChunks > MAX_CLOUD_CHUNKS) {
-    throw new Error('File exceeds the 70 MB direct Firestore sync limit.');
+    throw new Error('File exceeds the 70 MB direct cloud sync limit.');
   }
 
   let resolvedEmail = clampStr(params.assignedEmail.toLowerCase(), 160);
   if (!resolvedEmail) {
     try {
-      const parentSnap = await getDoc(doc(db, 'clientDirectories', cleanClientId));
+      const parentSnap = await getDoc(
+        doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanClientId)
+      );
       if (parentSnap.exists()) {
         resolvedEmail = clampStr(String(parentSnap.data().assignedEmail ?? '').toLowerCase(), 160);
       }
@@ -1664,6 +2080,7 @@ export async function uploadVaultFileChunksCloud(params: {
         });
       } else {
         await setDoc(chunkRef, {
+          spaceId: session.spaceId,
           clientDirectoryId: cleanClientId,
           fileId: cleanFileId,
           assignedEmail: resolvedEmail,
@@ -1682,9 +2099,10 @@ export async function uploadVaultFileChunksCloud(params: {
     }
   }
 
-  // Delete any stale trailing chunks if an updated file is smaller
   try {
-    const existingSnap = await getDocs(collection(db, chunksPath));
+    const existingSnap = await getDocs(
+      query(collection(db, chunksPath), where('spaceId', '==', session.spaceId))
+    );
     const stale = existingSnap.docs.filter((d) => Number(d.data().chunkIndex ?? -1) >= totalChunks);
     if (stale.length > 0) {
       const batch = writeBatch(db);
@@ -1692,7 +2110,7 @@ export async function uploadVaultFileChunksCloud(params: {
       await batch.commit();
     }
   } catch {
-    // Non-fatal if cleanup skipped
+    // Non-fatal
   }
 
   params.onProgress?.(100, bytes.length);
@@ -1701,23 +2119,17 @@ export async function uploadVaultFileChunksCloud(params: {
 export async function downloadVaultFileBlobCloud(
   clientId: string,
   fileId: string,
-  sessionUser: UserProfile
+  _sessionUser?: UserProfile
 ): Promise<Blob | null> {
+  const session = requireActiveCloudSession();
   const cleanClientId = sanitizeDocId(clientId);
   const cleanFileId = sanitizeDocId(fileId);
-  const chunksPath = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
+  const chunksPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
 
   try {
-    const q =
-      sessionUser.role === 'admin'
-        ? collection(db, chunksPath)
-        : query(
-            collection(db, chunksPath),
-            where('assignedEmail', '==', sessionUser.email.toLowerCase()),
-            where('clientDirectoryId', '==', cleanClientId),
-            where('fileId', '==', cleanFileId)
-          );
-    const snap = await getDocs(q);
+    const snap = await getDocs(
+      query(collection(db, chunksPath), where('spaceId', '==', session.spaceId))
+    );
     if (snap.empty) return null;
 
     const sortedDocs = snap.docs
@@ -1729,7 +2141,9 @@ export async function downloadVaultFileBlobCloud(
       return null;
     }
 
-    const parts = sortedDocs.slice(0, expectedTotal).map((d) => base64ToUint8(String(d.dataBase64 ?? '')));
+    const parts = sortedDocs
+      .slice(0, expectedTotal)
+      .map((d) => base64ToUint8(String(d.dataBase64 ?? '')));
     const totalBytes = parts.reduce((sum, p) => sum + p.length, 0);
     const merged = new Uint8Array(totalBytes);
     let offset = 0;
@@ -1739,7 +2153,8 @@ export async function downloadVaultFileBlobCloud(
     }
 
     const contentType = String(
-      sortedDocs[0]?.contentType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      sortedDocs[0]?.contentType ||
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     );
     return new Blob([merged], { type: contentType });
   } catch (err) {
@@ -1754,15 +2169,26 @@ export async function upsertVaultFileCloud(params: {
   data: Omit<VaultXlsxFile, 'id' | 'createdAt' | 'updatedAt'>;
   actorUid: string;
 }): Promise<VaultXlsxFile> {
+  const session = requireActiveCloudSession();
   const cleanClientId = sanitizeDocId(params.clientId);
   const cleanFileId = sanitizeDocId(params.fileId, 'vault');
-  const path = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}`;
-  const ref = doc(db, 'clientDirectories', cleanClientId, 'vaultFiles', cleanFileId);
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}`;
+  const ref = doc(
+    db,
+    'cloudSpaces',
+    session.spaceId,
+    'clientDirectories',
+    cleanClientId,
+    'vaultFiles',
+    cleanFileId
+  );
 
   let resolvedEmail = clampStr(params.assignedEmail.toLowerCase(), 160);
   if (!resolvedEmail) {
     try {
-      const parentSnap = await getDoc(doc(db, 'clientDirectories', cleanClientId));
+      const parentSnap = await getDoc(
+        doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanClientId)
+      );
       if (parentSnap.exists()) {
         resolvedEmail = clampStr(String(parentSnap.data().assignedEmail ?? '').toLowerCase(), 160);
       }
@@ -1778,7 +2204,9 @@ export async function upsertVaultFileCloud(params: {
   const common = {
     assignedEmail: resolvedEmail,
     fileName: clampStr((params.data.fileName || '').replace(/\.\./g, ''), 255) || 'workbook.xlsx',
-    storagePath: clampStr((params.data.storagePath || '').replace(/\.\./g, '').replace(/^\/+/, ''), 512) || `${cleanClientId}/workbook.xlsx`,
+    storagePath:
+      clampStr((params.data.storagePath || '').replace(/\.\./g, '').replace(/^\/+/, ''), 512) ||
+      `${cleanClientId}/workbook.xlsx`,
     bucketName: 'ledger-vault',
     sizeBytes: Math.max(0, Math.round(Number(params.data.sizeBytes || 0))),
     taxYear: clampStr(params.data.taxYear, 16),
@@ -1799,6 +2227,7 @@ export async function upsertVaultFileCloud(params: {
       await updateDoc(ref, common);
     } else {
       await setDoc(ref, {
+        spaceId: session.spaceId,
         clientDirectoryId: cleanClientId,
         ...common,
         createdBy: params.actorUid,
@@ -1819,12 +2248,15 @@ export async function upsertVaultFileCloud(params: {
 }
 
 export async function deleteVaultFileCloud(clientId: string, fileId: string): Promise<void> {
+  const session = requireActiveCloudSession();
   const cleanClientId = sanitizeDocId(clientId);
   const cleanFileId = sanitizeDocId(fileId);
-  const chunksPath = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
-  const path = `clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}`;
+  const chunksPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}/chunks`;
+  const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/vaultFiles/${cleanFileId}`;
   try {
-    const chunksSnap = await getDocs(collection(db, chunksPath));
+    const chunksSnap = await getDocs(
+      query(collection(db, chunksPath), where('spaceId', '==', session.spaceId))
+    );
     for (let i = 0; i < chunksSnap.docs.length; i += 400) {
       const batch = writeBatch(db);
       chunksSnap.docs.slice(i, i + 400).forEach((cd) => batch.delete(cd.ref));
@@ -1834,7 +2266,17 @@ export async function deleteVaultFileCloud(clientId: string, fileId: string): Pr
     handleFirestoreError(err, OperationType.DELETE, chunksPath);
   }
   try {
-    await deleteDoc(doc(db, 'clientDirectories', cleanClientId, 'vaultFiles', cleanFileId));
+    await deleteDoc(
+      doc(
+        db,
+        'cloudSpaces',
+        session.spaceId,
+        'clientDirectories',
+        cleanClientId,
+        'vaultFiles',
+        cleanFileId
+      )
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

@@ -18,32 +18,20 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
+    function bootstrappedAdminAccountId() {
+      return 'acct_24d3c9ce562b7e1ceeafcc8d5d8010f5eab05abb9c76b3642fd35c487083c701';
     }
 
-    function isVerifiedUser() {
-      return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email is string
-        && request.auth.token.email.size() > 0;
+    function isValidAccountId(id) {
+      return id is string && id.size() == 69 && id.matches('^acct_[0-9a-f]{64}$');
     }
 
-    function callerEmail() {
-      return request.auth.token.email.lower();
+    function isValidSpaceId(id) {
+      return id is string && id.size() == 67 && id.matches('^cs_[0-9a-f]{64}$');
     }
 
-    function isBootstrappedAdmin() {
-      return isVerifiedUser()
-        && (
-          request.auth.token.email == 'staff.npbservices@gmail.com'
-          || callerEmail() == 'staff.npbservices@gmail.com'
-        );
-    }
-
-    function isAdmin() {
-      return isBootstrappedAdmin()
-        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[0-9a-f]{64}$');
     }
 
     function isValidId(id) {
@@ -82,58 +70,80 @@ service cloud.firestore {
         );
     }
 
+    function spaceExists(spaceId) {
+      return isValidSpaceId(spaceId)
+        && exists(/databases/$(database)/documents/cloudSpaces/$(spaceId));
+    }
+
+    function directoryExistsInSpace(spaceId, clientId) {
+      return isValidSpaceId(spaceId)
+        && isValidId(clientId)
+        && exists(/databases/$(database)/documents/cloudSpaces/$(spaceId)/clientDirectories/$(clientId));
+    }
+
     // ------------------------------------------------------------------------
     // Entity Validation Blueprints
     // ------------------------------------------------------------------------
-    function isValidAdminGrant(data, adminId) {
-      return data.keys().hasAll(['uid', 'email', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'createdBy', 'createdAt', 'updatedAt'])
-        && isValidId(data.uid)
-        && data.uid == adminId
-        && isReqStr(data.email, 3, 160)
-        && isValidId(data.createdBy)
+    function isValidCloudSpace(data, spaceId) {
+      return data.keys().hasAll([
+          'spaceId', 'name', 'adminPublicKeyB64', 'adminAccountId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'spaceId', 'name', 'adminPublicKeyB64', 'adminAccountId', 'createdAt', 'updatedAt'
+        ])
+        && data.spaceId == spaceId
+        && isReqStr(data.name, 1, 200)
+        && isReqStr(data.adminPublicKeyB64, 1, 2048)
+        && data.adminAccountId == bootstrappedAdminAccountId()
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
 
-    function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'clientDirectoryId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'clientDirectoryId', 'inviteId', 'createdAt', 'updatedAt'])
-        && isValidId(data.uid)
-        && data.uid == userId
-        && isReqStr(data.email, 3, 160)
+    function isValidPortalAccount(data, accountId) {
+      return data.keys().hasAll([
+          'accountId', 'username', 'fullName', 'role', 'status', 'clientDirectoryId',
+          'spaceId', 'passwordHash', 'passwordSalt', 'wrapSalt', 'wrappedIv',
+          'wrappedVaultKey', 'editCommitHash', 'adminEncryptedSecret', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'accountId', 'username', 'fullName', 'role', 'status', 'clientDirectoryId',
+          'spaceId', 'passwordHash', 'passwordSalt', 'wrapSalt', 'wrappedIv',
+          'wrappedVaultKey', 'editCommitHash', 'adminEncryptedSecret', 'lastProofReveal',
+          'createdAt', 'updatedAt'
+        ])
+        && data.accountId == accountId
+        && isReqStr(data.username, 1, 160)
         && isStr(data.fullName, 200)
         && data.role in ['admin', 'client']
+        && data.status in ['active', 'revoked']
         && (data.clientDirectoryId == null || isValidId(data.clientDirectoryId))
-        && (!('inviteId' in data) || data.inviteId == null || isValidId(data.inviteId))
+        && isValidSpaceId(data.spaceId)
+        && isReqStr(data.passwordHash, 1, 256)
+        && isReqStr(data.passwordSalt, 1, 128)
+        && isReqStr(data.wrapSalt, 1, 128)
+        && isReqStr(data.wrappedIv, 1, 128)
+        && isReqStr(data.wrappedVaultKey, 1, 8192)
+        && isValidHex64(data.editCommitHash)
+        && isReqStr(data.adminEncryptedSecret, 1, 2048)
+        && (!('lastProofReveal' in data) || isValidHex64(data.lastProofReveal))
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
 
-    function isValidClientInvite(data) {
-      return data.keys().hasAll(['email', 'clientDirectoryId', 'companyName', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['email', 'clientDirectoryId', 'companyName', 'createdBy', 'createdAt', 'updatedAt'])
-        && isReqStr(data.email, 3, 160)
-        && isValidId(data.clientDirectoryId)
-        && isReqStr(data.companyName, 1, 200)
-        && isValidId(data.createdBy)
-        && data.createdAt is timestamp
-        && data.updatedAt == request.time;
-    }
-
-    function isValidClientDirectory(data) {
+    function isValidClientDirectory(data, spaceId) {
       return data.keys().hasAll([
-          'slug', 'companyName', 'tradeName', 'tin', 'rdoCode',
+          'spaceId', 'slug', 'companyName', 'tradeName', 'tin', 'rdoCode',
           'taxClassification', 'storageQuotaBytes', 'assignedEmail',
           'accountTitles', 'monthCover', 'yearCover', 'customYears',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'slug', 'companyName', 'tradeName', 'tin', 'rdoCode',
+          'spaceId', 'slug', 'companyName', 'tradeName', 'tin', 'rdoCode',
           'taxClassification', 'storageQuotaBytes', 'assignedEmail',
           'accountTitles', 'monthCover', 'yearCover', 'customYears',
           'createdBy', 'createdAt', 'updatedAt'
         ])
+        && data.spaceId == spaceId
         && isValidId(data.slug)
         && isReqStr(data.companyName, 1, 200)
         && isStr(data.tradeName, 200)
@@ -153,9 +163,9 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    function isValidLedgerEntry(data, clientId) {
+    function isValidLedgerEntry(data, spaceId, clientId) {
       return data.keys().hasAll([
-          'clientDirectoryId', 'assignedEmail', 'entryKind', 'auditStatus', 'auditNote',
+          'spaceId', 'clientDirectoryId', 'assignedEmail', 'entryKind', 'auditStatus', 'auditNote',
           'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
           'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
           'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
@@ -165,7 +175,7 @@ service cloud.firestore {
           'clientCreatedAt', 'clientUpdatedAt', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'clientDirectoryId', 'assignedEmail', 'splitGroupId', 'entryKind', 'auditStatus', 'auditNote',
+          'spaceId', 'clientDirectoryId', 'assignedEmail', 'splitGroupId', 'entryKind', 'auditStatus', 'auditNote',
           'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
           'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
           'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
@@ -174,6 +184,7 @@ service cloud.firestore {
           'remarks', 'applyGovtVat5', 'manualOverride',
           'clientCreatedAt', 'clientUpdatedAt', 'createdBy', 'createdAt', 'updatedAt'
         ])
+        && data.spaceId == spaceId
         && data.clientDirectoryId == clientId
         && isStr(data.assignedEmail, 160)
         && (!('splitGroupId' in data) || data.splitGroupId == null || isStr(data.splitGroupId, 128))
@@ -215,21 +226,22 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    function isValidTinRecord(data, clientId) {
+    function isValidTinRecord(data, spaceId, clientId) {
       return data.keys().hasAll([
-          'clientDirectoryId', 'assignedEmail', 'tin', 'digits', 'payor',
+          'spaceId', 'clientDirectoryId', 'assignedEmail', 'tin', 'digits', 'payor',
           'branchTradeName', 'address', 'address2',
           'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
           'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'clientDirectoryId', 'assignedEmail', 'tin', 'digits', 'payor',
+          'spaceId', 'clientDirectoryId', 'assignedEmail', 'tin', 'digits', 'payor',
           'branchTradeName', 'address', 'address2',
           'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
           'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
           'createdBy', 'createdAt', 'updatedAt'
         ])
+        && data.spaceId == spaceId
         && data.clientDirectoryId == clientId
         && isStr(data.assignedEmail, 160)
         && isStr(data.tin, 32)
@@ -250,19 +262,20 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    function isValidVaultFile(data, clientId) {
+    function isValidVaultFile(data, spaceId, clientId) {
       return data.keys().hasAll([
-          'clientDirectoryId', 'assignedEmail', 'fileName', 'storagePath', 'bucketName',
+          'spaceId', 'clientDirectoryId', 'assignedEmail', 'fileName', 'storagePath', 'bucketName',
           'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
           'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
           'notes', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'clientDirectoryId', 'assignedEmail', 'fileName', 'storagePath', 'bucketName',
+          'spaceId', 'clientDirectoryId', 'assignedEmail', 'fileName', 'storagePath', 'bucketName',
           'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
           'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
           'notes', 'createdBy', 'createdAt', 'updatedAt'
         ])
+        && data.spaceId == spaceId
         && data.clientDirectoryId == clientId
         && isStr(data.assignedEmail, 160)
         && isReqStr(data.fileName, 1, 255)
@@ -288,15 +301,16 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    function isValidVaultFileChunk(data, clientId, fileId) {
+    function isValidVaultFileChunk(data, spaceId, clientId, fileId) {
       return data.keys().hasAll([
-          'clientDirectoryId', 'fileId', 'assignedEmail', 'chunkIndex', 'totalChunks',
+          'spaceId', 'clientDirectoryId', 'fileId', 'assignedEmail', 'chunkIndex', 'totalChunks',
           'contentType', 'dataBase64', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'clientDirectoryId', 'fileId', 'assignedEmail', 'chunkIndex', 'totalChunks',
+          'spaceId', 'clientDirectoryId', 'fileId', 'assignedEmail', 'chunkIndex', 'totalChunks',
           'contentType', 'dataBase64', 'createdBy', 'createdAt', 'updatedAt'
         ])
+        && data.spaceId == spaceId
         && data.clientDirectoryId == clientId
         && data.fileId == fileId
         && isStr(data.assignedEmail, 160)
@@ -313,368 +327,253 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    function parentDirectory(clientId) {
-      return get(/databases/$(database)/documents/clientDirectories/$(clientId));
-    }
-
-    function isDirectoryClientOwner(clientId) {
-      return isVerifiedUser()
-        && exists(/databases/$(database)/documents/clientDirectories/$(clientId))
-        && parentDirectory(clientId).data.assignedEmail == callerEmail();
-    }
-
-    function hasValidClientInvite(inviteId, clientDirId) {
-      return isValidId(inviteId)
-        && exists(/databases/$(database)/documents/clientInvites/$(inviteId))
-        && get(/databases/$(database)/documents/clientInvites/$(inviteId)).data.email == callerEmail()
-        && get(/databases/$(database)/documents/clientInvites/$(inviteId)).data.clientDirectoryId == clientDirId;
-    }
-
     // ------------------------------------------------------------------------
     // Collection Rules
     // ------------------------------------------------------------------------
 
-    match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
-      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
-      allow create: if isValidId(adminId)
-        && isAdmin()
-        && isValidAdminGrant(incoming(), adminId)
-        && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time;
-      allow update: if isValidId(adminId)
-        && isAdmin()
-        && isValidAdminGrant(incoming(), adminId)
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
-      allow delete: if isValidId(adminId) && isAdmin();
-    }
-
-    match /users/{userId} {
-      allow get: if isValidId(userId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == userId));
-      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
-      allow create: if isValidId(userId)
-        && isVerifiedUser()
-        && isValidUserProfile(incoming(), userId)
+    match /portalAccounts/{accountId} {
+      allow get: if isValidAccountId(accountId);
+      allow list: if false;
+      allow create: if isValidAccountId(accountId)
+        && isValidPortalAccount(incoming(), accountId)
         && incoming().createdAt == request.time
+        && !('lastProofReveal' in incoming())
         && (
-          isAdmin()
+          (
+            accountId == bootstrappedAdminAccountId()
+            && incoming().role == 'admin'
+            && incoming().status == 'active'
+            && incoming().clientDirectoryId == null
+            && spaceExists(incoming().spaceId)
+            && get(/databases/$(database)/documents/cloudSpaces/$(incoming().spaceId)).data.adminAccountId == bootstrappedAdminAccountId()
+          )
           || (
-            request.auth.uid == userId
-            && incoming().email.lower() == callerEmail()
+            accountId != bootstrappedAdminAccountId()
             && incoming().role == 'client'
-            && (
-              incoming().clientDirectoryId == null
-              || ('inviteId' in incoming() && hasValidClientInvite(incoming().inviteId, incoming().clientDirectoryId))
-            )
+            && incoming().status == 'active'
+            && incoming().clientDirectoryId != null
+            && directoryExistsInSpace(incoming().spaceId, incoming().clientDirectoryId)
+            && get(/databases/$(database)/documents/cloudSpaces/$(incoming().spaceId)).data.adminAccountId == bootstrappedAdminAccountId()
           )
         );
-      allow update: if isValidId(userId)
-        && isVerifiedUser()
-        && isValidUserProfile(incoming(), userId)
-        && incoming().uid == existing().uid
+      allow update: if isValidAccountId(accountId)
+        && isValidPortalAccount(incoming(), accountId)
+        && incoming().accountId == existing().accountId
+        && incoming().username == existing().username
+        && incoming().role == existing().role
+        && incoming().spaceId == existing().spaceId
         && incoming().createdAt == existing().createdAt
+        && ('lastProofReveal' in incoming())
+        && isValidHex64(incoming().lastProofReveal)
+        && hashing.sha256(incoming().lastProofReveal.toUtf8()).toHexString().lower() == existing().editCommitHash
+        && incoming().editCommitHash != existing().editCommitHash
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'fullName', 'role', 'clientDirectoryId', 'inviteId', 'updatedAt']))
+          (incoming().role == 'admin' && incoming().clientDirectoryId == null && incoming().status == 'active')
           || (
-            request.auth.uid == userId
-            && incoming().role == existing().role
-            && incoming().email == existing().email
+            incoming().role == 'client'
             && (
-              (
-                incoming().clientDirectoryId == existing().clientDirectoryId
-                && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
-              )
+              incoming().status == 'revoked'
               || (
-                incoming().clientDirectoryId != null
-                && ('inviteId' in incoming())
-                && incoming().inviteId != null
-                && hasValidClientInvite(incoming().inviteId, incoming().clientDirectoryId)
-                && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'clientDirectoryId', 'inviteId', 'updatedAt'])
-              )
-              || (
-                existing().clientDirectoryId != null
-                && incoming().clientDirectoryId == null
-                && (!('inviteId' in incoming()) || incoming().inviteId == null)
-                && (
-                  !exists(/databases/$(database)/documents/clientDirectories/$(existing().clientDirectoryId))
-                  || get(/databases/$(database)/documents/clientDirectories/$(existing().clientDirectoryId)).data.assignedEmail != callerEmail()
-                )
-                && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'clientDirectoryId', 'inviteId', 'updatedAt'])
+                incoming().status == 'active'
+                && incoming().clientDirectoryId != null
+                && directoryExistsInSpace(incoming().spaceId, incoming().clientDirectoryId)
               )
             )
           )
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if false;
     }
 
-    match /clientInvites/{inviteId} {
-      allow get: if isValidId(inviteId) && (isAdmin() || (isVerifiedUser() && existing().email == callerEmail()));
-      allow list: if isAdmin() || (isVerifiedUser() && existing().email == callerEmail());
-      allow create: if isValidId(inviteId)
-        && isAdmin()
-        && isValidClientInvite(incoming())
-        && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/clientDirectories/$(incoming().clientDirectoryId));
-      allow update: if isValidId(inviteId)
-        && isAdmin()
-        && isValidClientInvite(incoming())
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'clientDirectoryId', 'companyName', 'updatedAt']);
-      allow delete: if isValidId(inviteId) && isAdmin();
-    }
-
-    match /clientDirectories/{clientId} {
-      allow get: if isValidId(clientId) && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail()));
-      allow list: if isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail());
-      allow create: if isValidId(clientId)
-        && isAdmin()
-        && isValidClientDirectory(incoming())
-        && incoming().createdBy == request.auth.uid
+    match /cloudSpaces/{spaceId} {
+      allow get: if isValidSpaceId(spaceId);
+      allow list: if false;
+      allow create: if isValidSpaceId(spaceId)
+        && isValidCloudSpace(incoming(), spaceId)
         && incoming().createdAt == request.time;
-      allow update: if isValidId(clientId)
-        && isVerifiedUser()
-        && isValidClientDirectory(incoming())
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
-        && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+      allow update, delete: if false;
+
+      match /clientDirectories/{clientId} {
+        allow get: if isValidSpaceId(spaceId)
+          && isValidId(clientId)
+          && (resource == null || existing().spaceId == spaceId);
+        allow list: if isValidSpaceId(spaceId)
+          && existing().spaceId == spaceId;
+        allow create: if isValidSpaceId(spaceId)
+          && isValidId(clientId)
+          && spaceExists(spaceId)
+          && isValidClientDirectory(incoming(), spaceId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidSpaceId(spaceId)
+          && isValidId(clientId)
+          && spaceExists(spaceId)
+          && isValidClientDirectory(incoming(), spaceId)
+          && incoming().spaceId == existing().spaceId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
             'slug', 'companyName', 'tradeName', 'tin', 'rdoCode',
             'taxClassification', 'storageQuotaBytes', 'assignedEmail',
             'accountTitles', 'monthCover', 'yearCover', 'customYears', 'updatedAt'
-          ]))
-          || (
-            existing().assignedEmail == callerEmail()
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'accountTitles', 'monthCover', 'yearCover', 'customYears', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isValidId(clientId) && isAdmin();
+          ]);
+        allow delete: if isValidSpaceId(spaceId)
+          && isValidId(clientId)
+          && existing().spaceId == spaceId;
 
-      match /ledgerEntries/{entryId} {
-        allow get: if isValidId(clientId)
-          && isValidId(entryId)
-          && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
-        allow list: if isAdmin()
-          || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
-        allow create: if isValidId(clientId)
-          && isValidId(entryId)
-          && isVerifiedUser()
-          && isValidLedgerEntry(incoming(), clientId)
-          && incoming().createdBy == request.auth.uid
-          && incoming().createdAt == request.time
-          && (
-            isAdmin()
-            || (
-              isDirectoryClientOwner(clientId)
-              && incoming().assignedEmail == parentDirectory(clientId).data.assignedEmail
-              && incoming().auditStatus == 'PENDING'
-              && incoming().auditNote == ''
-            )
-          );
-        allow update: if isValidId(clientId)
-          && isValidId(entryId)
-          && isVerifiedUser()
-          && isValidLedgerEntry(incoming(), clientId)
-          && incoming().clientDirectoryId == existing().clientDirectoryId
-          && incoming().createdBy == existing().createdBy
-          && incoming().createdAt == existing().createdAt
-          && (
-            (
-              isAdmin()
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'assignedEmail', 'splitGroupId', 'entryKind', 'auditStatus', 'auditNote',
-                'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
-                'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
-                'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
-                'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',
-                'wtGoods1', 'wtServices2', 'wtRental5', 'wtVat5', 'actual',
-                'remarks', 'applyGovtVat5', 'manualOverride', 'clientUpdatedAt', 'updatedAt'
-              ])
-            )
-            || (
-              isDirectoryClientOwner(clientId)
-              && incoming().auditStatus == existing().auditStatus
-              && incoming().auditNote == existing().auditNote
-              && incoming().assignedEmail == existing().assignedEmail
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'splitGroupId', 'entryKind',
-                'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
-                'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
-                'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
-                'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',
-                'wtGoods1', 'wtServices2', 'wtRental5', 'wtVat5', 'actual',
-                'remarks', 'applyGovtVat5', 'manualOverride', 'clientUpdatedAt', 'updatedAt'
-              ])
-            )
-          );
-        allow delete: if isValidId(clientId)
-          && isValidId(entryId)
-          && (isAdmin() || isDirectoryClientOwner(clientId));
-      }
-
-      match /tinDirectory/{tinId} {
-        allow get: if isValidId(clientId)
-          && isValidId(tinId)
-          && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
-        allow list: if isAdmin()
-          || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
-        allow create: if isValidId(clientId)
-          && isValidId(tinId)
-          && isVerifiedUser()
-          && isValidTinRecord(incoming(), clientId)
-          && incoming().createdBy == request.auth.uid
-          && incoming().createdAt == request.time
-          && (
-            isAdmin()
-            || (
-              isDirectoryClientOwner(clientId)
-              && incoming().assignedEmail == parentDirectory(clientId).data.assignedEmail
-            )
-          );
-        allow update: if isValidId(clientId)
-          && isValidId(tinId)
-          && isVerifiedUser()
-          && isValidTinRecord(incoming(), clientId)
-          && incoming().clientDirectoryId == existing().clientDirectoryId
-          && incoming().createdBy == existing().createdBy
-          && incoming().createdAt == existing().createdAt
-          && (
-            (
-              isAdmin()
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'assignedEmail', 'tin', 'digits', 'payor',
-                'branchTradeName', 'address', 'address2',
-                'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
-                'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
-                'updatedAt'
-              ])
-            )
-            || (
-              isDirectoryClientOwner(clientId)
-              && incoming().assignedEmail == existing().assignedEmail
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'tin', 'digits', 'payor',
-                'branchTradeName', 'address', 'address2',
-                'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
-                'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
-                'updatedAt'
-              ])
-            )
-          );
-        allow delete: if isValidId(clientId)
-          && isValidId(tinId)
-          && (isAdmin() || isDirectoryClientOwner(clientId));
-      }
-
-      match /vaultFiles/{fileId} {
-        allow get: if isValidId(clientId)
-          && isValidId(fileId)
-          && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId));
-        allow list: if isAdmin()
-          || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId);
-        allow create: if isValidId(clientId)
-          && isValidId(fileId)
-          && isVerifiedUser()
-          && isValidVaultFile(incoming(), clientId)
-          && incoming().createdBy == request.auth.uid
-          && incoming().createdAt == request.time
-          && (
-            isAdmin()
-            || (
-              isDirectoryClientOwner(clientId)
-              && incoming().assignedEmail == parentDirectory(clientId).data.assignedEmail
-            )
-          );
-        allow update: if isValidId(clientId)
-          && isValidId(fileId)
-          && isVerifiedUser()
-          && isValidVaultFile(incoming(), clientId)
-          && incoming().clientDirectoryId == existing().clientDirectoryId
-          && incoming().createdBy == existing().createdBy
-          && incoming().createdAt == existing().createdAt
-          && (
-            (
-              isAdmin()
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'assignedEmail', 'fileName', 'storagePath', 'bucketName',
-                'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
-                'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
-                'notes', 'updatedAt'
-              ])
-            )
-            || (
-              isDirectoryClientOwner(clientId)
-              && incoming().assignedEmail == existing().assignedEmail
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'fileName', 'storagePath', 'bucketName',
-                'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
-                'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
-                'notes', 'updatedAt'
-              ])
-            )
-          );
-        allow delete: if isValidId(clientId)
-          && isValidId(fileId)
-          && (
-            isAdmin()
-            || (isDirectoryClientOwner(clientId) && existing().storagePath.matches('.*/auto_.*'))
-          );
-
-        match /chunks/{chunkId} {
-          allow get: if isValidId(clientId)
-            && isValidId(fileId)
-            && isValidId(chunkId)
-            && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId && existing().fileId == fileId));
-          allow list: if isValidId(clientId)
-            && isValidId(fileId)
-            && (isAdmin() || (isVerifiedUser() && existing().assignedEmail == callerEmail() && existing().clientDirectoryId == clientId && existing().fileId == fileId));
-          allow create: if isValidId(clientId)
-            && isValidId(fileId)
-            && isValidId(chunkId)
-            && isVerifiedUser()
-            && isValidVaultFileChunk(incoming(), clientId, fileId)
-            && incoming().createdBy == request.auth.uid
-            && incoming().createdAt == request.time
-            && (
-              isAdmin()
-              || (
-                isDirectoryClientOwner(clientId)
-                && incoming().assignedEmail == parentDirectory(clientId).data.assignedEmail
-              )
-            );
-          allow update: if isValidId(clientId)
-            && isValidId(fileId)
-            && isValidId(chunkId)
-            && isVerifiedUser()
-            && isValidVaultFileChunk(incoming(), clientId, fileId)
+        match /ledgerEntries/{entryId} {
+          allow get: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(entryId)
+            && (resource == null || (existing().spaceId == spaceId && existing().clientDirectoryId == clientId));
+          allow list: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && existing().spaceId == spaceId
+            && existing().clientDirectoryId == clientId;
+          allow create: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(entryId)
+            && directoryExistsInSpace(spaceId, clientId)
+            && isValidLedgerEntry(incoming(), spaceId, clientId)
+            && incoming().createdAt == request.time;
+          allow update: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(entryId)
+            && directoryExistsInSpace(spaceId, clientId)
+            && isValidLedgerEntry(incoming(), spaceId, clientId)
+            && incoming().spaceId == existing().spaceId
             && incoming().clientDirectoryId == existing().clientDirectoryId
-            && incoming().fileId == existing().fileId
             && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt
-            && (
-              (
-                isAdmin()
-                && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'assignedEmail', 'chunkIndex', 'totalChunks', 'contentType', 'dataBase64', 'updatedAt'
-                ])
-              )
-              || (
-                isDirectoryClientOwner(clientId)
-                && incoming().assignedEmail == existing().assignedEmail
-                && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'chunkIndex', 'totalChunks', 'contentType', 'dataBase64', 'updatedAt'
-                ])
-              )
-            );
-          allow delete: if isValidId(clientId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'assignedEmail', 'splitGroupId', 'entryKind', 'auditStatus', 'auditNote',
+              'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
+              'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
+              'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
+              'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',
+              'wtGoods1', 'wtServices2', 'wtRental5', 'wtVat5', 'actual',
+              'remarks', 'applyGovtVat5', 'manualOverride', 'clientUpdatedAt', 'updatedAt'
+            ]);
+          allow delete: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(entryId)
+            && existing().spaceId == spaceId
+            && existing().clientDirectoryId == clientId;
+        }
+
+        match /tinDirectory/{tinId} {
+          allow get: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(tinId)
+            && (resource == null || (existing().spaceId == spaceId && existing().clientDirectoryId == clientId));
+          allow list: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && existing().spaceId == spaceId
+            && existing().clientDirectoryId == clientId;
+          allow create: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(tinId)
+            && directoryExistsInSpace(spaceId, clientId)
+            && isValidTinRecord(incoming(), spaceId, clientId)
+            && incoming().createdAt == request.time;
+          allow update: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(tinId)
+            && directoryExistsInSpace(spaceId, clientId)
+            && isValidTinRecord(incoming(), spaceId, clientId)
+            && incoming().spaceId == existing().spaceId
+            && incoming().clientDirectoryId == existing().clientDirectoryId
+            && incoming().createdBy == existing().createdBy
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'assignedEmail', 'tin', 'digits', 'payor',
+              'branchTradeName', 'address', 'address2',
+              'defaultPrivateOrGovt', 'defaultCategory', 'defaultTaxStatus',
+              'defaultPayeeClassification', 'defaultAccountTitle', 'defaultWithholdingAgent',
+              'updatedAt'
+            ]);
+          allow delete: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(tinId)
+            && existing().spaceId == spaceId
+            && existing().clientDirectoryId == clientId;
+        }
+
+        match /vaultFiles/{fileId} {
+          allow get: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
             && isValidId(fileId)
-            && isValidId(chunkId)
-            && (isAdmin() || (isDirectoryClientOwner(clientId) && existing().assignedEmail == callerEmail()));
+            && (resource == null || (existing().spaceId == spaceId && existing().clientDirectoryId == clientId));
+          allow list: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && existing().spaceId == spaceId
+            && existing().clientDirectoryId == clientId;
+          allow create: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(fileId)
+            && directoryExistsInSpace(spaceId, clientId)
+            && isValidVaultFile(incoming(), spaceId, clientId)
+            && incoming().createdAt == request.time;
+          allow update: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(fileId)
+            && directoryExistsInSpace(spaceId, clientId)
+            && isValidVaultFile(incoming(), spaceId, clientId)
+            && incoming().spaceId == existing().spaceId
+            && incoming().clientDirectoryId == existing().clientDirectoryId
+            && incoming().createdBy == existing().createdBy
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'assignedEmail', 'fileName', 'storagePath', 'bucketName',
+              'sizeBytes', 'taxYear', 'taxPeriod', 'entryScope', 'sheetName',
+              'previewHeaders', 'previewRowMaps', 'uploadedBy', 'uploadedByEmail',
+              'notes', 'updatedAt'
+            ]);
+          allow delete: if isValidSpaceId(spaceId)
+            && isValidId(clientId)
+            && isValidId(fileId)
+            && existing().spaceId == spaceId
+            && existing().clientDirectoryId == clientId;
+
+          match /chunks/{chunkId} {
+            allow get: if isValidSpaceId(spaceId)
+              && isValidId(clientId)
+              && isValidId(fileId)
+              && isValidId(chunkId)
+              && (resource == null || (existing().spaceId == spaceId && existing().clientDirectoryId == clientId && existing().fileId == fileId));
+            allow list: if isValidSpaceId(spaceId)
+              && isValidId(clientId)
+              && isValidId(fileId)
+              && existing().spaceId == spaceId
+              && existing().clientDirectoryId == clientId
+              && existing().fileId == fileId;
+            allow create: if isValidSpaceId(spaceId)
+              && isValidId(clientId)
+              && isValidId(fileId)
+              && isValidId(chunkId)
+              && directoryExistsInSpace(spaceId, clientId)
+              && isValidVaultFileChunk(incoming(), spaceId, clientId, fileId)
+              && incoming().createdAt == request.time;
+            allow update: if isValidSpaceId(spaceId)
+              && isValidId(clientId)
+              && isValidId(fileId)
+              && isValidId(chunkId)
+              && directoryExistsInSpace(spaceId, clientId)
+              && isValidVaultFileChunk(incoming(), spaceId, clientId, fileId)
+              && incoming().spaceId == existing().spaceId
+              && incoming().clientDirectoryId == existing().clientDirectoryId
+              && incoming().fileId == existing().fileId
+              && incoming().createdBy == existing().createdBy
+              && incoming().createdAt == existing().createdAt
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignedEmail', 'chunkIndex', 'totalChunks', 'contentType', 'dataBase64', 'updatedAt'
+              ]);
+            allow delete: if isValidSpaceId(spaceId)
+              && isValidId(clientId)
+              && isValidId(fileId)
+              && isValidId(chunkId)
+              && existing().spaceId == spaceId
+              && existing().clientDirectoryId == clientId
+              && existing().fileId == fileId;
+          }
         }
       }
     }

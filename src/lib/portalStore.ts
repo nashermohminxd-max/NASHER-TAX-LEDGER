@@ -9,18 +9,20 @@ import {
 } from '@/lib/rateLimit';
 import { createEphemeralSignUpClient, isSupabaseConfigured, supabase, type SyncStatus } from '@/lib/supabase';
 import { emitBrowserSync } from '@/lib/browserSync';
-import { auth as firebaseAuth, isFirebaseConfigured } from '@/lib/firebase';
+import { isFirebaseConfigured } from '@/lib/firebase';
 import {
-  assignClientEmailCloud,
+  assignClientCredentialsCloud,
+  changeOwnPasswordCentralCloud,
   clearLedgerRowsPeriodCloud,
   createClientDirectoryCloud,
   deleteClientDirectoryCloud,
   deleteLedgerRowCloud,
   deleteVaultFileCloud,
   downloadVaultFileBlobCloud,
-  fetchFirebaseUserProfileById,
   generateFirestoreDocId,
+  getActiveCloudSession,
   getClientDirectoryByIdCloud,
+  isCentralCloudSessionActive,
   listClientDirectoriesCloud,
   listVaultFilesCloud,
   loadClientLedgerBundleCloud,
@@ -377,7 +379,7 @@ function savePreviewUsers(users: StoredPreviewUser[]): void {
 // ----------------------------------------------------------------------------
 
 export function isCloudSyncActive(): boolean {
-  return Boolean(isFirebaseConfigured && firebaseAuth.currentUser?.emailVerified);
+  return Boolean(isFirebaseConfigured && isCentralCloudSessionActive());
 }
 
 let activeSessionUser: UserProfile | null = null;
@@ -387,14 +389,11 @@ export function setActiveSessionUser(user: UserProfile | null): void {
 }
 
 async function resolveCurrentSessionUser(): Promise<UserProfile | null> {
-  if (isCloudSyncActive() && firebaseAuth.currentUser) {
-    if (activeSessionUser && activeSessionUser.id === firebaseAuth.currentUser.uid) {
-      return activeSessionUser;
-    }
-    const profile = await fetchFirebaseUserProfileById(firebaseAuth.currentUser.uid);
-    if (profile) {
-      activeSessionUser = profile;
-      return profile;
+  if (isCloudSyncActive()) {
+    const cloudSession = getActiveCloudSession();
+    if (cloudSession) {
+      activeSessionUser = cloudSession.user;
+      return cloudSession.user;
     }
     return activeSessionUser;
   }
@@ -500,6 +499,24 @@ export async function changeOwnPassword(params: {
   const rateKey = `pw_change:${sessionUser.id}`;
   assertWithinRateLimit(rateKey, PASSWORD_CHANGE_RATE_LIMIT);
 
+  if (isCloudSyncActive()) {
+    try {
+      await changeOwnPasswordCentralCloud({
+        userId: sessionUser.id,
+        currentPassword: parsed.data.currentPassword,
+        newPassword: parsed.data.newPassword,
+      });
+      clearRateLimit(rateKey);
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('current password')) {
+        recordRateLimitFailure(rateKey, PASSWORD_CHANGE_RATE_LIMIT);
+      }
+      throw err;
+    }
+  }
+
   if (!isSupabaseConfigured || !supabase) {
     const users = loadPreviewUsers();
     const idx = users.findIndex((u) => u.id === sessionUser.id);
@@ -552,7 +569,8 @@ export async function changeOwnPassword(params: {
 
 export async function fetchUserProfileById(userId: string): Promise<UserProfile | null> {
   if (isCloudSyncActive()) {
-    return fetchFirebaseUserProfileById(userId);
+    const session = getActiveCloudSession();
+    return session && session.accountId === userId ? session.user : null;
   }
   if (!isSupabaseConfigured || !supabase) {
     const users = loadPreviewUsers();
@@ -677,6 +695,17 @@ export async function createClientDirectoryWithCredentials(params: {
     throw new Error(parsed.error.issues[0]?.message || 'Invalid client directory data.');
   }
 
+  if (parsed.data.assignLogin) {
+    const username = (parsed.data.email ?? '').trim().toLowerCase();
+    const pw = parsed.data.password ?? '';
+    if (!username || username.length < 2) {
+      throw new Error('Provide a valid username for the client account (at least 2 characters).');
+    }
+    if (pw.length < 8) {
+      throw new Error('Client login password must be at least 8 characters.');
+    }
+  }
+
   if (isCloudSyncActive()) {
     return createClientDirectoryCloud({
       companyName: parsed.data.companyName,
@@ -686,6 +715,7 @@ export async function createClientDirectoryWithCredentials(params: {
       taxClassification: parsed.data.taxClassification,
       assignLogin: parsed.data.assignLogin,
       email: parsed.data.email,
+      password: parsed.data.password,
       adminUid: adminUser.id,
     });
   }
@@ -695,17 +725,6 @@ export async function createClientDirectoryWithCredentials(params: {
   const formattedTin = formatTin(normalizeTinDigits(parsed.data.tin)) || parsed.data.tin;
   const cleanRdo = parsed.data.rdoCode.toUpperCase();
   const baseSlug = slugifyClientName(cleanCompany);
-
-  if (parsed.data.assignLogin) {
-    const username = (parsed.data.email ?? '').trim().toLowerCase();
-    const pw = parsed.data.password ?? '';
-    if (!username) {
-      throw new Error('Provide a valid username for the client account.');
-    }
-    if (pw.length < 8) {
-      throw new Error('Client login password must be at least 8 characters.');
-    }
-  }
 
   if (!isSupabaseConfigured || !supabase) {
     const { clients, metaMap } = ensurePreviewDirectoriesBootstrapped();
@@ -853,7 +872,8 @@ export async function assignClientLoginCredentials(params: {
   email: string;
   password?: string;
 }): Promise<string | undefined> {
-  const adminUser = await requireAdminUser();
+  const _adminUser = await requireAdminUser();
+  void _adminUser;
   const parsed = assignCredentialsSchema.safeParse(params);
   if (!parsed.success) {
     throw new Error(parsed.error.issues[0]?.message || 'Enter a valid client username.');
@@ -862,11 +882,11 @@ export async function assignClientLoginCredentials(params: {
   const nextPassword = parsed.data.password ?? '';
 
   if (isCloudSyncActive()) {
-    return assignClientEmailCloud({
+    return assignClientCredentialsCloud({
       clientDirectoryId: parsed.data.clientDirectoryId,
       companyName: parsed.data.companyName,
       email: cleanUsername,
-      adminUid: adminUser.id,
+      password: nextPassword || undefined,
     });
   }
 

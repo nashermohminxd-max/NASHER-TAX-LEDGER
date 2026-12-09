@@ -674,7 +674,7 @@ export const AdminDashboardPage: React.FC = () => {
               )}
             </div>
           </div>
-          {user && !isCloudSyncMode && (
+          {user && (
             <button
               type="button"
               onClick={() => setShowChangePassword(true)}
@@ -747,7 +747,8 @@ export const AdminDashboardPage: React.FC = () => {
                 <span className="break-words">
                   <strong>Local Device Mode:</strong> Clients, ledgers, and .xlsx files saved here
                   stay only on this browser and will <strong>not</strong> sync to your phone. Sign
-                  out and choose <strong>Continue with Google</strong> for live cross-device sync.
+                  out and sign in with your Central Cloud Sync credentials for live cross-device
+                  sync.
                 </span>
               </div>
               <button
@@ -1537,7 +1538,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              {user && !isCloudSyncMode && (
+              {user && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1656,32 +1657,10 @@ export const AdminDashboardPage: React.FC = () => {
                     onChange={(e) => setAssignLogin(e.target.checked)}
                     className="rounded border-slate-300 text-[#0B4DA2] focus:ring-[#0B4DA2]"
                   />
-                  {isCloudSyncMode
-                    ? 'Assign Client Google Cloud Access Now'
-                    : 'Assign Client Portal Login Credentials Now'}
+                  Assign Client Portal Login Credentials Now
                 </label>
 
-                {assignLogin && isCloudSyncMode && (
-                  <div>
-                    <label className="block text-[11px] font-semibold leading-normal text-slate-700">
-                      Client Google Email *
-                    </label>
-                    <input
-                      type="email"
-                      required={assignLogin}
-                      autoComplete="email"
-                      value={newEmail}
-                      onChange={(e) => setNewEmail(e.target.value)}
-                      placeholder="client@gmail.com"
-                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
-                    />
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      The client signs in with Google using this email to sync across devices.
-                    </p>
-                  </div>
-                )}
-
-                {assignLogin && !isCloudSyncMode && (
+                {assignLogin && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-semibold leading-normal text-slate-700">
@@ -1752,60 +1731,60 @@ export const AdminDashboardPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-[24px] border-2 border-white bg-white p-6 shadow-2xl">
             <h3 className="font-display text-base font-bold leading-snug text-slate-900">
-              {isCloudSyncMode ? 'Assign Cloud Sync Email' : 'Client Portal Credentials'}
+              Client Portal Credentials
             </h3>
             <p className="mt-1 text-xs leading-normal text-slate-500 break-words">
-              {isCloudSyncMode
-                ? 'Link a Google account email so this client can access '
-                : 'Assign or update login access strictly scoped to '}
+              Assign or update Central Cloud Sync login access strictly scoped to{' '}
               <strong>{credTarget.companyName}</strong>.
             </p>
             <form onSubmit={handleAssignCredsSubmit} className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs font-semibold leading-normal text-slate-700">
-                  {isCloudSyncMode ? 'Client Google Email' : 'Username'}
+                  Username
                 </label>
                 <input
-                  type={isCloudSyncMode ? 'email' : 'text'}
+                  type="text"
                   required
-                  autoComplete={isCloudSyncMode ? 'email' : 'username'}
+                  autoComplete="username"
                   value={credEmail}
                   onChange={(e) => setCredEmail(e.target.value)}
-                  placeholder={isCloudSyncMode ? 'client@gmail.com' : 'Enter client username...'}
+                  placeholder="Enter client username..."
                   className="mt-1 h-10 sm:h-9 w-full rounded-xl border border-slate-300 px-3 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
                 />
               </div>
-              {!isCloudSyncMode && (
-                <div>
-                  <label className="block text-xs font-semibold leading-normal text-slate-700">
-                    {credTarget.assignedEmail ? 'Change Password' : 'Password'}
-                  </label>
-                  <div className="relative mt-1">
-                    <input
-                      type={showCredPassword ? 'text' : 'password'}
-                      required={!credTarget.assignedEmail}
-                      minLength={credPassword ? 8 : undefined}
-                      autoComplete="new-password"
-                      value={credPassword}
-                      onChange={(e) => setCredPassword(e.target.value)}
-                      placeholder={
-                        credTarget.assignedEmail
-                          ? 'Enter new password (leave blank to keep)...'
-                          : 'Minimum 8 characters...'
-                      }
-                      className="h-10 sm:h-9 w-full rounded-xl border border-slate-300 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowCredPassword((v) => !v)}
-                      aria-label={showCredPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
-                    >
-                      {showCredPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
+              <div>
+                <label className="block text-xs font-semibold leading-normal text-slate-700">
+                  {credTarget.assignedEmail ? 'Change Password' : 'Password'}
+                </label>
+                <div className="relative mt-1">
+                  <input
+                    type={showCredPassword ? 'text' : 'password'}
+                    required={
+                      !credTarget.assignedEmail ||
+                      credEmail.trim().toLowerCase() !== credTarget.assignedEmail.toLowerCase()
+                    }
+                    minLength={credPassword ? 8 : undefined}
+                    autoComplete="new-password"
+                    value={credPassword}
+                    onChange={(e) => setCredPassword(e.target.value)}
+                    placeholder={
+                      credTarget.assignedEmail &&
+                      credEmail.trim().toLowerCase() === credTarget.assignedEmail.toLowerCase()
+                        ? 'Enter new password (leave blank to keep)...'
+                        : 'Minimum 8 characters...'
+                    }
+                    className="h-10 sm:h-9 w-full rounded-xl border border-slate-300 pl-3 pr-9 text-xs leading-normal text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCredPassword((v) => !v)}
+                    aria-label={showCredPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {showCredPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
                 </div>
-              )}
+              </div>
               <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1819,7 +1798,7 @@ export const AdminDashboardPage: React.FC = () => {
                   disabled={savingCred}
                   className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
                 >
-                  {savingCred ? 'Saving...' : isCloudSyncMode ? 'Link Google Email' : 'Save Credentials'}
+                  {savingCred ? 'Saving...' : 'Save Credentials'}
                 </button>
               </div>
             </form>
@@ -1858,7 +1837,7 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {user && !isCloudSyncMode && (
+      {user && (
         <ChangePasswordModal
           isOpen={showChangePassword}
           userId={user.id}

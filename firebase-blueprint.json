@@ -1,51 +1,17 @@
 {
   "entities": {
-    "AdminGrant": {
-      "title": "AdminGrant",
-      "description": "Explicit administrator privilege grant keyed by Firebase Auth UID.",
+    "PortalAccount": {
+      "title": "PortalAccount",
+      "description": "Credential-bound portal account with wrapped Central Cloud Space keys and single-use SHA-256 commit-reveal protection.",
       "type": "object",
       "properties": {
-        "uid": {
+        "accountId": {
           "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Firebase Auth UID of the administrator."
+          "pattern": "^acct_[0-9a-f]{64}$"
         },
-        "email": {
+        "username": {
           "type": "string",
-          "format": "email",
-          "maxLength": 160,
-          "description": "Lowercase verified email of the administrator."
-        },
-        "createdBy": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["uid", "email", "createdBy", "createdAt", "updatedAt"]
-    },
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Portal user profile storing verified role and assigned client directory.",
-      "type": "object",
-      "properties": {
-        "uid": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
+          "minLength": 1,
           "maxLength": 160
         },
         "fullName": {
@@ -56,13 +22,55 @@
           "type": "string",
           "enum": ["admin", "client"]
         },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
         "clientDirectoryId": {
           "type": "string",
           "maxLength": 128
         },
-        "inviteId": {
+        "spaceId": {
           "type": "string",
+          "pattern": "^cs_[0-9a-f]{64}$"
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "passwordSalt": {
+          "type": "string",
+          "minLength": 1,
           "maxLength": 128
+        },
+        "wrapSalt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "wrappedIv": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "wrappedVaultKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "editCommitHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "adminEncryptedSecret": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "lastProofReveal": {
+          "type": "string",
+          "maxLength": 64
         },
         "createdAt": {
           "type": "string",
@@ -73,31 +81,47 @@
           "format": "date-time"
         }
       },
-      "required": ["uid", "email", "fullName", "role", "clientDirectoryId", "createdAt", "updatedAt"]
+      "required": [
+        "accountId",
+        "username",
+        "fullName",
+        "role",
+        "status",
+        "clientDirectoryId",
+        "spaceId",
+        "passwordHash",
+        "passwordSalt",
+        "wrapSalt",
+        "wrappedIv",
+        "wrappedVaultKey",
+        "editCommitHash",
+        "adminEncryptedSecret",
+        "createdAt",
+        "updatedAt"
+      ]
     },
-    "ClientInvite": {
-      "title": "ClientInvite",
-      "description": "Admin-issued mapping binding a client Google email to a specific client directory.",
+    "CloudSpace": {
+      "title": "CloudSpace",
+      "description": "Capability-protected Central Cloud Sync workspace containing all client directories, ledgers, and .xlsx vaults.",
       "type": "object",
       "properties": {
-        "email": {
+        "spaceId": {
           "type": "string",
-          "format": "email",
-          "maxLength": 160
+          "pattern": "^cs_[0-9a-f]{64}$"
         },
-        "clientDirectoryId": {
+        "name": {
           "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "companyName": {
-          "type": "string",
+          "minLength": 1,
           "maxLength": 200
         },
-        "createdBy": {
+        "adminPublicKeyB64": {
           "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "adminAccountId": {
+          "type": "string",
+          "pattern": "^acct_[0-9a-f]{64}$"
         },
         "createdAt": {
           "type": "string",
@@ -108,13 +132,17 @@
           "format": "date-time"
         }
       },
-      "required": ["email", "clientDirectoryId", "companyName", "createdBy", "createdAt", "updatedAt"]
+      "required": ["spaceId", "name", "adminPublicKeyB64", "adminAccountId", "createdAt", "updatedAt"]
     },
     "ClientDirectory": {
       "title": "ClientDirectory",
       "description": "Isolated taxpayer directory metadata and workspace preferences.",
       "type": "object",
       "properties": {
+        "spaceId": {
+          "type": "string",
+          "pattern": "^cs_[0-9a-f]{64}$"
+        },
         "slug": {
           "type": "string",
           "maxLength": 128,
@@ -179,6 +207,7 @@
         }
       },
       "required": [
+        "spaceId",
         "slug",
         "companyName",
         "tradeName",
@@ -201,6 +230,10 @@
       "description": "Philippine BIR Sales, Purchases, or Expense ledger transaction row.",
       "type": "object",
       "properties": {
+        "spaceId": {
+          "type": "string",
+          "pattern": "^cs_[0-9a-f]{64}$"
+        },
         "clientDirectoryId": {
           "type": "string",
           "maxLength": 128,
@@ -325,6 +358,7 @@
         }
       },
       "required": [
+        "spaceId",
         "clientDirectoryId",
         "assignedEmail",
         "entryKind",
@@ -370,6 +404,10 @@
       "description": "Counterparty TIN master record for RELIEF-style autofill within a client directory.",
       "type": "object",
       "properties": {
+        "spaceId": {
+          "type": "string",
+          "pattern": "^cs_[0-9a-f]{64}$"
+        },
         "clientDirectoryId": {
           "type": "string",
           "maxLength": 128,
@@ -443,6 +481,7 @@
         }
       },
       "required": [
+        "spaceId",
         "clientDirectoryId",
         "assignedEmail",
         "tin",
@@ -464,9 +503,13 @@
     },
     "VaultFile": {
       "title": "VaultFile",
-      "description": "Metadata index for consolidated .xlsx workbooks per client period.",
+      "description": "Metadata index for consolidated and uploaded .xlsx workbooks per client period.",
       "type": "object",
       "properties": {
+        "spaceId": {
+          "type": "string",
+          "pattern": "^cs_[0-9a-f]{64}$"
+        },
         "clientDirectoryId": {
           "type": "string",
           "maxLength": 128,
@@ -542,6 +585,7 @@
         }
       },
       "required": [
+        "spaceId",
         "clientDirectoryId",
         "assignedEmail",
         "fileName",
@@ -567,6 +611,10 @@
       "description": "Base64-encoded binary chunk of a synced .xlsx workbook stored under its vault file document.",
       "type": "object",
       "properties": {
+        "spaceId": {
+          "type": "string",
+          "pattern": "^cs_[0-9a-f]{64}$"
+        },
         "clientDirectoryId": {
           "type": "string",
           "maxLength": 128,
@@ -610,6 +658,7 @@
         }
       },
       "required": [
+        "spaceId",
         "clientDirectoryId",
         "fileId",
         "assignedEmail",
@@ -624,37 +673,33 @@
     }
   },
   "firestore": {
-    "/admins/{adminId}": {
-      "schema": { "$ref": "#/entities/AdminGrant" },
-      "description": "Administrator privilege grants verified by UID."
+    "/portalAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/PortalAccount" },
+      "description": "Hashed credential accounts wrapping Central Cloud Space keys and single-use edit proof hashes."
     },
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profiles containing role and assigned clientDirectoryId."
+    "/cloudSpaces/{spaceId}": {
+      "schema": { "$ref": "#/entities/CloudSpace" },
+      "description": "Capability-protected Central Cloud Sync space metadata."
     },
-    "/clientInvites/{inviteId}": {
-      "schema": { "$ref": "#/entities/ClientInvite" },
-      "description": "Email-to-clientDirectoryId invitations managed by Admins."
-    },
-    "/clientDirectories/{clientId}": {
+    "/cloudSpaces/{spaceId}/clientDirectories/{clientId}": {
       "schema": { "$ref": "#/entities/ClientDirectory" },
       "description": "Taxpayer client directories with workspace configuration."
     },
-    "/clientDirectories/{clientId}/ledgerEntries/{entryId}": {
+    "/cloudSpaces/{spaceId}/clientDirectories/{clientId}/ledgerEntries/{entryId}": {
       "schema": { "$ref": "#/entities/LedgerEntry" },
       "description": "Sales, Purchases, and Expense ledger transactions scoped to a client directory."
     },
-    "/clientDirectories/{clientId}/tinDirectory/{tinId}": {
+    "/cloudSpaces/{spaceId}/clientDirectories/{clientId}/tinDirectory/{tinId}": {
       "schema": { "$ref": "#/entities/TinRecord" },
       "description": "Counterparty TIN master records scoped to a client directory."
     },
-    "/clientDirectories/{clientId}/vaultFiles/{fileId}": {
+    "/cloudSpaces/{spaceId}/clientDirectories/{clientId}/vaultFiles/{fileId}": {
       "schema": { "$ref": "#/entities/VaultFile" },
-      "description": "Consolidated .xlsx workbook metadata scoped to a client directory."
+      "description": "Consolidated and uploaded .xlsx workbook metadata scoped to a client directory."
     },
-    "/clientDirectories/{clientId}/vaultFiles/{fileId}/chunks/{chunkId}": {
+    "/cloudSpaces/{spaceId}/clientDirectories/{clientId}/vaultFiles/{fileId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/VaultFileChunk" },
-      "description": "Binary .xlsx file chunks enabling cross-device download of vault workbooks."
+      "description": "Binary .xlsx file chunks enabling real-time cross-device download of vault workbooks."
     }
   }
 }

@@ -1258,7 +1258,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
               )}
             </div>
           </div>
-          {!isAdminMode && user && !isCloudSyncMode && (
+          {!isAdminMode && user && (
             <button
               type="button"
               onClick={() => setShowChangePassword(true)}
@@ -1351,8 +1351,8 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                 <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
                 <span className="break-words">
                   <strong>Local Device Mode:</strong> Data saved here stays only on this browser
-                  and does not sync to your phone. Sign out and choose{' '}
-                  <strong>Continue with Google</strong> to sync across devices.
+                  and does not sync to your phone. Sign out and sign in with your Central Cloud Sync
+                  credentials to sync across devices.
                 </span>
               </div>
               <button
@@ -1832,7 +1832,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                 </button>
               )}
 
-              {!isAdminMode && user && !isCloudSyncMode && (
+              {!isAdminMode && user && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1908,7 +1908,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         </div>
       )}
 
-      {!isAdminMode && user && !isCloudSyncMode && (
+      {!isAdminMode && user && (
         <ChangePasswordModal
           isOpen={showChangePassword}
           userId={user.id}
