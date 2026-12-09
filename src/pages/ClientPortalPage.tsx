@@ -3,6 +3,7 @@ import { FolderLock, Loader2, LogOut } from 'lucide-react';
 import { ClientWorkspaceView } from '@/components/ClientWorkspaceView';
 import { useAuth } from '@/lib/authContext';
 import { subscribeBrowserSync } from '@/lib/browserSync';
+import { formatFirestoreErrorMessage } from '@/lib/firebase';
 import { subscribeClientDirectoryCloud } from '@/lib/firebaseStore';
 import { getClientDirectoryById, subscribeClientDirectorySupabase } from '@/lib/portalStore';
 import type { ClientDirectory } from '@/types/portal';
@@ -11,6 +12,7 @@ export const ClientPortalPage: React.FC = () => {
   const { user, signOut, isSupabaseMode, isCloudSyncMode } = useAuth();
   const [directory, setDirectory] = useState<ClientDirectory | null>(null);
   const [loading, setLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -22,13 +24,23 @@ export const ClientPortalPage: React.FC = () => {
     }
 
     setLoading(true);
+    setSyncError(null);
 
     if (isCloudSyncMode) {
-      const unsubCloud = subscribeClientDirectoryCloud(targetId, (found) => {
-        if (!active) return;
-        setDirectory(found);
-        setLoading(false);
-      });
+      const unsubCloud = subscribeClientDirectoryCloud(
+        targetId,
+        (found) => {
+          if (!active) return;
+          setDirectory(found);
+          setSyncError(null);
+          setLoading(false);
+        },
+        (err) => {
+          if (!active) return;
+          setSyncError(formatFirestoreErrorMessage(err));
+          setLoading(false);
+        }
+      );
       return () => {
         active = false;
         unsubCloud();
@@ -93,10 +105,16 @@ export const ClientPortalPage: React.FC = () => {
             <FolderLock className="h-6 w-6" />
           </div>
           <h1 className="mt-4 font-display text-lg font-bold leading-snug text-slate-900">
-            No Client Directory Assigned
+            {syncError ? 'Cloud Sync Connection Error' : 'No Client Directory Assigned'}
           </h1>
           <p className="mt-2 text-xs text-slate-600 leading-relaxed break-words">
-            Your account (<span className="break-all font-medium">{user?.email}</span>) is not yet linked to a taxpayer directory. Ask your NPB CPA Administrator to assign your client directory in the Admin Portal.
+            {syncError ? (
+              syncError
+            ) : (
+              <>
+                Your account (<span className="break-all font-medium">{user?.email}</span>) is not yet linked to a taxpayer directory. Ask your NPB CPA Administrator to assign your client directory in the Admin Portal.
+              </>
+            )}
           </p>
           <button
             type="button"

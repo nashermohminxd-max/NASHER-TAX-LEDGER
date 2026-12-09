@@ -27,6 +27,7 @@ import {
   listVaultFilesCloud,
   loadClientLedgerBundleCloud,
   sanitizeDocId,
+  updateClientDirectoryCloud,
   updateLedgerAuditStatusCloud,
   uploadVaultFileChunksCloud,
   upsertLedgerRowsCloud,
@@ -36,6 +37,7 @@ import {
   assignCredentialsSchema,
   changePasswordSchema,
   clientDirectoryInputSchema,
+  clientDirectoryUpdateSchema,
   ledgerRowSchema,
   stripControlChars,
   vaultMetadataInputSchema,
@@ -864,6 +866,123 @@ export async function createClientDirectoryWithCredentials(params: {
   }
 
   return { directory, credentialNotice };
+}
+
+export async function updateClientDirectoryDetails(params: {
+  clientDirectoryId: string;
+  companyName: string;
+  tradeName: string;
+  tin: string;
+  rdoCode: string;
+  taxClassification: TaxClassification;
+}): Promise<ClientDirectory> {
+  await requireAdminUser();
+  const parsed = clientDirectoryUpdateSchema.safeParse(params);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message || 'Invalid client directory data.');
+  }
+
+  if (isCloudSyncActive()) {
+    return updateClientDirectoryCloud({
+      clientDirectoryId: parsed.data.clientDirectoryId,
+      companyName: parsed.data.companyName,
+      tradeName: parsed.data.tradeName,
+      tin: parsed.data.tin,
+      rdoCode: parsed.data.rdoCode,
+      taxClassification: parsed.data.taxClassification,
+    });
+  }
+
+  const cleanCompany = parsed.data.companyName.toUpperCase();
+  const cleanTrade = parsed.data.tradeName.toUpperCase();
+  const formattedTin = formatTin(normalizeTinDigits(parsed.data.tin)) || parsed.data.tin;
+  const cleanRdo = parsed.data.rdoCode.toUpperCase();
+  const now = new Date().toISOString();
+
+  if (!isSupabaseConfigured || !supabase) {
+    const { clients, metaMap } = ensurePreviewDirectoriesBootstrapped();
+    const target = clients.find((c) => c.id === parsed.data.clientDirectoryId);
+    if (!target) {
+      throw new Error('Client directory not found.');
+    }
+    const updatedClients = clients.map((c) =>
+      c.id === parsed.data.clientDirectoryId
+        ? {
+            ...c,
+            name: cleanCompany,
+            tin: formattedTin,
+            rdo: cleanRdo,
+            updatedAt: now,
+          }
+        : c
+    );
+    safeSaveJson(REGISTRY_KEYS.CLIENTS, updatedClients);
+    const prevMeta = metaMap[parsed.data.clientDirectoryId];
+    metaMap[parsed.data.clientDirectoryId] = {
+      tradeName: cleanTrade,
+      taxClassification: parsed.data.taxClassification,
+      storageQuotaBytes: prevMeta?.storageQuotaBytes ?? DEFAULT_QUOTA_BYTES,
+    };
+    safeSaveJson(PORTAL_KEYS.DIRECTORIES_META, metaMap);
+
+    const users = loadPreviewUsers();
+    let assignedEmail: string | undefined;
+    const nextUsers = users.map((u) => {
+      if (u.role === 'client' && u.clientDirectoryId === parsed.data.clientDirectoryId) {
+        assignedEmail = u.email;
+        return { ...u, fullName: cleanCompany, updatedAt: now };
+      }
+      return u;
+    });
+    savePreviewUsers(nextUsers);
+    emitBrowserSync('DIRECTORIES', parsed.data.clientDirectoryId);
+
+    return {
+      id: target.id,
+      slug: target.slug,
+      companyName: cleanCompany,
+      tradeName: cleanTrade,
+      tin: formattedTin,
+      rdoCode: cleanRdo,
+      taxClassification: parsed.data.taxClassification,
+      storageQuotaBytes: prevMeta?.storageQuotaBytes ?? DEFAULT_QUOTA_BYTES,
+      assignedEmail,
+      createdAt: target.createdAt,
+      updatedAt: now,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from('client_directories')
+    .update({
+      company_name: cleanCompany,
+      trade_name: cleanTrade,
+      tin: formattedTin,
+      rdo_code: cleanRdo,
+      tax_classification: parsed.data.taxClassification,
+      updated_at: now,
+    })
+    .eq('id', parsed.data.clientDirectoryId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'Unable to update client directory.');
+  }
+
+  const { data: profileRow } = await supabase
+    .from('user_profiles')
+    .select('email')
+    .eq('client_directory_id', parsed.data.clientDirectoryId)
+    .eq('role', 'client')
+    .maybeSingle();
+
+  return mapDirectoryFromDb(
+    data as Record<string, unknown>,
+    profileRow && typeof (profileRow as Record<string, unknown>).email === 'string'
+      ? String((profileRow as Record<string, unknown>).email)
+      : undefined
+  );
 }
 
 export async function assignClientLoginCredentials(params: {

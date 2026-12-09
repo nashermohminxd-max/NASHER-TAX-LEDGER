@@ -426,8 +426,7 @@ service cloud.firestore {
             && (resource == null || (existing().spaceId == spaceId && existing().clientDirectoryId == clientId));
           allow list: if isValidSpaceId(spaceId)
             && isValidId(clientId)
-            && existing().spaceId == spaceId
-            && existing().clientDirectoryId == clientId;
+            && existing().spaceId == spaceId;
           allow create: if isValidSpaceId(spaceId)
             && isValidId(clientId)
             && isValidId(entryId)
@@ -466,8 +465,7 @@ service cloud.firestore {
             && (resource == null || (existing().spaceId == spaceId && existing().clientDirectoryId == clientId));
           allow list: if isValidSpaceId(spaceId)
             && isValidId(clientId)
-            && existing().spaceId == spaceId
-            && existing().clientDirectoryId == clientId;
+            && existing().spaceId == spaceId;
           allow create: if isValidSpaceId(spaceId)
             && isValidId(clientId)
             && isValidId(tinId)
@@ -504,8 +502,7 @@ service cloud.firestore {
             && (resource == null || (existing().spaceId == spaceId && existing().clientDirectoryId == clientId));
           allow list: if isValidSpaceId(spaceId)
             && isValidId(clientId)
-            && existing().spaceId == spaceId
-            && existing().clientDirectoryId == clientId;
+            && existing().spaceId == spaceId;
           allow create: if isValidSpaceId(spaceId)
             && isValidId(clientId)
             && isValidId(fileId)
@@ -542,9 +539,7 @@ service cloud.firestore {
             allow list: if isValidSpaceId(spaceId)
               && isValidId(clientId)
               && isValidId(fileId)
-              && existing().spaceId == spaceId
-              && existing().clientDirectoryId == clientId
-              && existing().fileId == fileId;
+              && existing().spaceId == spaceId;
             allow create: if isValidSpaceId(spaceId)
               && isValidId(clientId)
               && isValidId(fileId)

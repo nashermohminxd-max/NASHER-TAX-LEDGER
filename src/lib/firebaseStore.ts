@@ -109,6 +109,24 @@ function requireActiveCloudSession(): CloudSession {
   return activeCloudSession;
 }
 
+function reportSnapshotError(
+  err: unknown,
+  operationType: OperationType,
+  path: string,
+  onError?: (error: Error) => void
+): void {
+  try {
+    handleFirestoreError(err, operationType, path);
+  } catch (wrapped) {
+    const errorObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+    if (onError) {
+      onError(errorObj);
+    } else {
+      console.error(errorObj.message);
+    }
+  }
+}
+
 export function normalizeAccountUsername(identifier: string): string {
   const clean = stripControlChars(identifier).toLowerCase();
   if (clean === BOOTSTRAPPED_ADMIN_EMAIL_ALIAS) {
@@ -612,7 +630,8 @@ export async function signInCentralCloud(
 
 export function subscribePortalAccountCloud(
   accountId: string,
-  onRevokedOrChanged: (status: 'active' | 'revoked', clientDirectoryId: string | null) => void
+  onRevokedOrChanged: (status: 'active' | 'revoked', clientDirectoryId: string | null) => void,
+  onError?: (error: Error) => void
 ): Unsubscribe {
   const path = `portalAccounts/${accountId}`;
   return onSnapshot(
@@ -625,7 +644,7 @@ export function subscribePortalAccountCloud(
       onRevokedOrChanged(status, dirId);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.GET, path);
+      reportSnapshotError(err, OperationType.GET, path, onError);
     }
   );
 }
@@ -1192,7 +1211,7 @@ export async function listClientDirectoriesCloud(
       const single = await getClientDirectoryByIdCloud(sessionUser.clientDirectoryId);
       return single ? [single] : [];
     }
-    const q = query(collection(db, path), where('spaceId', '==', session.spaceId));
+    const q = query(collection(db, path), where('spaceId', '==', session.spaceId), limit(500));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => mapDirectoryDoc(d.id, d.data()))
@@ -1204,7 +1223,8 @@ export async function listClientDirectoriesCloud(
 
 export function subscribeClientDirectoriesCloud(
   sessionUser: UserProfile,
-  onData: (dirs: ClientDirectory[]) => void
+  onData: (dirs: ClientDirectory[]) => void,
+  onError?: (error: Error) => void
 ): Unsubscribe {
   const session = requireActiveCloudSession();
   if (sessionUser.role !== 'admin') {
@@ -1212,12 +1232,16 @@ export function subscribeClientDirectoriesCloud(
       onData([]);
       return () => undefined;
     }
-    return subscribeClientDirectoryCloud(sessionUser.clientDirectoryId, (dir) => {
-      onData(dir ? [dir] : []);
-    });
+    return subscribeClientDirectoryCloud(
+      sessionUser.clientDirectoryId,
+      (dir) => {
+        onData(dir ? [dir] : []);
+      },
+      onError
+    );
   }
   const path = `cloudSpaces/${session.spaceId}/clientDirectories`;
-  const q = query(collection(db, path), where('spaceId', '==', session.spaceId));
+  const q = query(collection(db, path), where('spaceId', '==', session.spaceId), limit(500));
   return onSnapshot(
     q,
     (snap) => {
@@ -1227,7 +1251,7 @@ export function subscribeClientDirectoriesCloud(
       onData(sorted);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      reportSnapshotError(err, OperationType.LIST, path, onError);
     }
   );
 }
@@ -1249,7 +1273,8 @@ export async function getClientDirectoryByIdCloud(
 
 export function subscribeClientDirectoryCloud(
   clientId: string,
-  onUpdate: (dir: ClientDirectory | null) => void
+  onUpdate: (dir: ClientDirectory | null) => void,
+  onError?: (error: Error) => void
 ): Unsubscribe {
   const session = requireActiveCloudSession();
   const cleanId = sanitizeDocId(clientId);
@@ -1260,7 +1285,7 @@ export function subscribeClientDirectoryCloud(
       onUpdate(snap.exists() ? mapDirectoryDoc(snap.id, snap.data()) : null);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.GET, path);
+      reportSnapshotError(err, OperationType.GET, path, onError);
     }
   );
 }
@@ -1369,6 +1394,48 @@ export async function createClientDirectoryCloud(params: {
       ? `Cloud Sync account "${assignedUsername}" created. Client can sign in from any device.`
       : undefined,
   };
+}
+
+export async function updateClientDirectoryCloud(params: {
+  clientDirectoryId: string;
+  companyName: string;
+  tradeName: string;
+  tin: string;
+  rdoCode: string;
+  taxClassification: TaxClassification;
+}): Promise<ClientDirectory> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    throw new Error('Administrator authorization required.');
+  }
+  const cleanId = sanitizeDocId(params.clientDirectoryId);
+  const cleanCompany = clampStr(params.companyName, 200).toUpperCase();
+  if (!cleanCompany) {
+    throw new Error('Company name is required.');
+  }
+  const cleanTrade = clampStr(params.tradeName, 200).toUpperCase();
+  const formattedTin = clampStr(formatTin(normalizeTinDigits(params.tin)) || params.tin, 32);
+  const cleanRdo = clampStr(params.rdoCode, 24).toUpperCase();
+  const dirRef = doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId);
+  const dirPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}`;
+
+  try {
+    await updateDoc(dirRef, {
+      companyName: cleanCompany,
+      tradeName: cleanTrade,
+      tin: formattedTin,
+      rdoCode: cleanRdo,
+      taxClassification: params.taxClassification,
+      updatedAt: serverTimestamp(),
+    });
+    const updatedSnap = await getDoc(dirRef);
+    if (!updatedSnap.exists()) {
+      throw new Error('Client directory no longer exists.');
+    }
+    return mapDirectoryDoc(updatedSnap.id, updatedSnap.data());
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, dirPath);
+  }
 }
 
 export async function assignClientCredentialsCloud(params: {
@@ -1552,8 +1619,8 @@ export async function loadClientLedgerBundleCloud(
   try {
     const [dirSnap, entriesSnap, tinsSnap] = await Promise.all([
       getDoc(doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId)),
-      getDocs(query(collection(db, entriesPath), where('spaceId', '==', session.spaceId))),
-      getDocs(query(collection(db, tinsPath), where('spaceId', '==', session.spaceId))),
+      getDocs(query(collection(db, entriesPath), where('spaceId', '==', session.spaceId), limit(2000))),
+      getDocs(query(collection(db, tinsPath), where('spaceId', '==', session.spaceId), limit(1000))),
     ]);
 
     const dirData = dirSnap.exists() ? dirSnap.data() : {};
@@ -1590,7 +1657,8 @@ export function subscribeClientLedgerBundleCloud(
     assignedEmail?: string;
     isAdmin: boolean;
   },
-  onUpdate: (bundle: CloudWorkspaceBundle) => void
+  onUpdate: (bundle: CloudWorkspaceBundle) => void,
+  onError?: (error: Error) => void
 ): Unsubscribe {
   const session = requireActiveCloudSession();
   const cleanId = sanitizeDocId(params.clientId);
@@ -1634,11 +1702,11 @@ export function subscribeClientLedgerBundleCloud(
       dirReady = true;
       emitIfReady();
     },
-    (err) => handleFirestoreError(err, OperationType.GET, dirPath)
+    (err) => reportSnapshotError(err, OperationType.GET, dirPath, onError)
   );
 
   const unsubEntries = onSnapshot(
-    query(collection(db, entriesPath), where('spaceId', '==', session.spaceId)),
+    query(collection(db, entriesPath), where('spaceId', '==', session.spaceId), limit(2000)),
     (snap) => {
       allEntries = snap.docs
         .map((d) => mapLedgerDoc(d.id, d.data()))
@@ -1646,17 +1714,17 @@ export function subscribeClientLedgerBundleCloud(
       entriesReady = true;
       emitIfReady();
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, entriesPath)
+    (err) => reportSnapshotError(err, OperationType.LIST, entriesPath, onError)
   );
 
   const unsubTins = onSnapshot(
-    query(collection(db, tinsPath), where('spaceId', '==', session.spaceId)),
+    query(collection(db, tinsPath), where('spaceId', '==', session.spaceId), limit(1000)),
     (snap) => {
       tins = snap.docs.map((d) => mapTinDoc(d.id, d.data()));
       tinsReady = true;
       emitIfReady();
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, tinsPath)
+    (err) => reportSnapshotError(err, OperationType.LIST, tinsPath, onError)
   );
 
   return () => {
@@ -1937,7 +2005,9 @@ export async function listVaultFilesCloud(
     const cleanId = sanitizeDocId(clientDirectoryId);
     const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}/vaultFiles`;
     try {
-      const snap = await getDocs(query(collection(db, path), where('spaceId', '==', session.spaceId)));
+      const snap = await getDocs(
+        query(collection(db, path), where('spaceId', '==', session.spaceId), limit(500))
+      );
       return snap.docs
         .map((d) => mapVaultDoc(d.id, d.data()))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -1954,7 +2024,8 @@ export async function listVaultFilesCloud(
 export function subscribeVaultFilesCloud(
   _sessionUser: UserProfile,
   directories: ClientDirectory[],
-  onUpdate: (files: VaultXlsxFile[]) => void
+  onUpdate: (files: VaultXlsxFile[]) => void,
+  onError?: (error: Error) => void
 ): Unsubscribe {
   const session = requireActiveCloudSession();
   if (directories.length === 0) {
@@ -1973,7 +2044,7 @@ export function subscribeVaultFilesCloud(
   const unsubs = directories.map((dir) => {
     const cleanId = sanitizeDocId(dir.id);
     const path = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}/vaultFiles`;
-    const q = query(collection(db, path), where('spaceId', '==', session.spaceId));
+    const q = query(collection(db, path), where('spaceId', '==', session.spaceId), limit(500));
     return onSnapshot(
       q,
       (snap) => {
@@ -1984,7 +2055,7 @@ export function subscribeVaultFilesCloud(
         emitAll();
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, path);
+        reportSnapshotError(err, OperationType.LIST, path, onError);
       }
     );
   });

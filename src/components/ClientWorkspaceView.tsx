@@ -31,6 +31,7 @@ import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useAuth } from '@/lib/authContext';
 import { emitBrowserSync, subscribeBrowserSync } from '@/lib/browserSync';
+import { formatFirestoreErrorMessage } from '@/lib/firebase';
 import {
   subscribeClientLedgerBundleCloud,
   updateClientWorkspacePrefsCloud,
@@ -319,9 +320,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           yearCoverRef.current = normalizedYearCover;
           lastCloudPrefsRef.current = {
             monthCover: bundle.monthCover,
-            yearCover: bundle.yearCover,
+            yearCover: normalizedYearCover,
             accountTitlesJson: JSON.stringify(bundle.accountTitles),
-            customYearsJson: JSON.stringify(bundle.customYears),
+            customYearsJson: JSON.stringify(cleanedCustomYears),
           };
           setSalesRows(bundle.salesRows);
           setExpenseRows(bundle.expenseRows);
@@ -338,6 +339,14 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
             reconciledClientRef.current = client.id;
             reconcileVaultForBundle(client.id, bundle, () => active);
           }
+        },
+        (err) => {
+          if (!active) return;
+          const msg = formatFirestoreErrorMessage(err);
+          setSyncStatus('error');
+          setSyncError(msg);
+          setLoading(false);
+          showToast(msg, 'error');
         }
       );
       return () => {
@@ -689,7 +698,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       setAccountTitles(bundle.accountTitles);
       setSyncStatus('synced');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to sync with cloud database.';
+      const msg = formatFirestoreErrorMessage(err);
       setSyncStatus('error');
       setSyncError(msg);
       showToast(msg, 'error');
@@ -1376,6 +1385,22 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                   or manage their .xlsx vault.
                 </span>
               </div>
+            </div>
+          )}
+
+          {syncStatus === 'error' && syncError && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200/90 bg-rose-50/90 backdrop-blur-md px-4 py-2.5 text-xs leading-normal text-rose-900">
+              <div className="flex items-start sm:items-center gap-2 font-medium min-w-0">
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
+                <span className="break-words">{syncError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void retryManualSync()}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3 text-xs font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
+              >
+                Retry Sync
+              </button>
             </div>
           )}
 

@@ -41,6 +41,18 @@ export const clientDirectoryInputSchema = z.object({
   password: z.string().max(256).optional(),
 });
 
+export const clientDirectoryUpdateSchema = z.object({
+  clientDirectoryId: safeString(128).refine(
+    (s) => s.length >= 1,
+    'Client directory ID is required.'
+  ),
+  companyName: safeString(200).refine((s) => s.length >= 1, 'Company name is required.'),
+  tradeName: safeString(200).default(''),
+  tin: safeString(32).default(''),
+  rdoCode: safeString(24).default(''),
+  taxClassification: z.enum(['VAT', 'NON_VAT']),
+});
+
 export const assignCredentialsSchema = z.object({
   clientDirectoryId: safeString(128).refine((s) => s.length >= 1, 'Client directory ID is required.'),
   companyName: safeString(200),

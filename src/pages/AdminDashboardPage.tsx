@@ -17,6 +17,7 @@ import {
   Layers,
   Loader2,
   LogOut,
+  Pencil,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -37,6 +38,7 @@ import {
 import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useAuth } from '@/lib/authContext';
 import { subscribeBrowserSync } from '@/lib/browserSync';
+import { formatFirestoreErrorMessage } from '@/lib/firebase';
 import {
   getPendingLocalPreviewSummary,
   subscribeClientDirectoriesCloud,
@@ -54,6 +56,7 @@ import {
   listVaultFiles,
   loadClientLedgerBundle,
   subscribeAdminDashboardSupabase,
+  updateClientDirectoryDetails,
   uploadCustomXlsxToVault,
 } from '@/lib/portalStore';
 import type { SyncStatus } from '@/lib/supabase';
@@ -106,6 +109,15 @@ export const AdminDashboardPage: React.FC = () => {
   const [showCredPassword, setShowCredPassword] = useState(false);
   const [savingCred, setSavingCred] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
+
+  // Edit Client Directory modal state
+  const [editTarget, setEditTarget] = useState<ClientDirectory | null>(null);
+  const [editCompany, setEditCompany] = useState('');
+  const [editTradeName, setEditTradeName] = useState('');
+  const [editTin, setEditTin] = useState('');
+  const [editRdo, setEditRdo] = useState('');
+  const [editTaxClass, setEditTaxClass] = useState<TaxClassification>('VAT');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<ClientDirectory | null>(null);
@@ -258,12 +270,22 @@ export const AdminDashboardPage: React.FC = () => {
     if (isCloudSyncMode && user && !clientId) {
       setLoading(true);
       setSyncStatus('syncing');
-      const unsub = subscribeClientDirectoriesCloud(user, (dirs) => {
-        setDirectories(dirs);
-        setLoading(false);
-        setSyncStatus('synced');
-        setSyncError(undefined);
-      });
+      const unsub = subscribeClientDirectoriesCloud(
+        user,
+        (dirs) => {
+          setDirectories(dirs);
+          setLoading(false);
+          setSyncStatus('synced');
+          setSyncError(undefined);
+        },
+        (err) => {
+          const msg = formatFirestoreErrorMessage(err);
+          setLoading(false);
+          setSyncStatus('error');
+          setSyncError(msg);
+          showToast(msg, 'error');
+        }
+      );
       return () => unsub();
     }
     void loadMasterData();
@@ -334,15 +356,25 @@ export const AdminDashboardPage: React.FC = () => {
       };
     }
     return undefined;
-  }, [clientId, isCloudSyncMode, isSupabaseMode, loadMasterData, user]);
+  }, [clientId, isCloudSyncMode, isSupabaseMode, loadMasterData, showToast, user]);
 
   useEffect(() => {
     if (!isCloudSyncMode || !user || clientId) return undefined;
-    const unsubVault = subscribeVaultFilesCloud(user, directories, (files) => {
-      setVaultFiles(files);
-    });
+    const unsubVault = subscribeVaultFilesCloud(
+      user,
+      directories,
+      (files) => {
+        setVaultFiles(files);
+      },
+      (err) => {
+        const msg = formatFirestoreErrorMessage(err);
+        setSyncStatus('error');
+        setSyncError(msg);
+        showToast(msg, 'error');
+      }
+    );
     return () => unsubVault();
-  }, [clientId, directories, isCloudSyncMode, user]);
+  }, [clientId, directories, isCloudSyncMode, showToast, user]);
 
   useEffect(() => {
     if (!isCloudSyncMode || user?.role !== 'admin') {
@@ -452,6 +484,44 @@ export const AdminDashboardPage: React.FC = () => {
       showToast(err instanceof Error ? err.message : 'Unable to assign credentials.', 'error');
     } finally {
       setSavingCred(false);
+    }
+  };
+
+  const openEditClientModal = (dir: ClientDirectory) => {
+    setEditTarget(dir);
+    setEditCompany(dir.companyName);
+    setEditTradeName(dir.tradeName ?? '');
+    setEditTin(dir.tin ?? '');
+    setEditRdo(dir.rdoCode ?? '');
+    setEditTaxClass(dir.taxClassification);
+  };
+
+  const handleUpdateClientSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget || !editCompany.trim()) return;
+    setSavingEdit(true);
+    try {
+      const updated = await updateClientDirectoryDetails({
+        clientDirectoryId: editTarget.id,
+        companyName: editCompany,
+        tradeName: editTradeName,
+        tin: editTin,
+        rdoCode: editRdo,
+        taxClassification: editTaxClass,
+      });
+      setDirectories((prev) =>
+        prev.map((d) =>
+          d.id === updated.id
+            ? { ...updated, assignedEmail: updated.assignedEmail ?? d.assignedEmail }
+            : d
+        )
+      );
+      setEditTarget(null);
+      showToast(`Updated ${updated.companyName} directory details.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update client directory.', 'error');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -1001,6 +1071,15 @@ export const AdminDashboardPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            onClick={() => openEditClientModal(dir)}
+                            aria-label="Edit client directory details"
+                            title="Edit client directory details"
+                            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => {
                               setCredTarget(dir);
                               setCredEmail(dir.assignedEmail ?? '');
@@ -1123,6 +1202,15 @@ export const AdminDashboardPage: React.FC = () => {
                                   <Eye className="h-3 w-3 shrink-0" />
                                   <span>Inspect &amp; Audit</span>
                                   <ArrowUpRight className="h-3 w-3 shrink-0" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditClientModal(dir)}
+                                  title="Edit client company name, TIN, RDO, or VAT status"
+                                  aria-label="Edit client directory"
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   type="button"
@@ -1799,6 +1887,108 @@ export const AdminDashboardPage: React.FC = () => {
                   className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
                 >
                   {savingCred ? 'Saving...' : 'Save Credentials'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Client Directory Modal */}
+      {editTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-[24px] border-2 border-white bg-white/95 backdrop-blur-xl p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Edit Client Directory
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                aria-label="Close edit dialog"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateClientSubmit} className="mt-4 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Company / Registered Taxpayer Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editCompany}
+                  onChange={(e) => setEditCompany(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold uppercase text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Trade Name</label>
+                  <input
+                    type="text"
+                    value={editTradeName}
+                    onChange={(e) => setEditTradeName(e.target.value)}
+                    placeholder="e.g. PRIME BUILDERS"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs uppercase text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Tax Classification
+                  </label>
+                  <select
+                    value={editTaxClass}
+                    onChange={(e) => setEditTaxClass(e.target.value as TaxClassification)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                  >
+                    <option value="VAT">VAT Registered (12%)</option>
+                    <option value="NON_VAT">Non-VAT Taxpayer</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">TIN</label>
+                  <input
+                    type="text"
+                    value={editTin}
+                    onChange={(e) => setEditTin(formatTin(e.target.value))}
+                    placeholder="000-123-456-000"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">RDO Code</label>
+                  <input
+                    type="text"
+                    value={editRdo}
+                    onChange={(e) => setEditRdo(e.target.value)}
+                    placeholder="044"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#0B4DA2] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditTarget(null)}
+                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl border border-slate-300 px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="inline-flex h-10 sm:h-9 items-center justify-center rounded-xl bg-[#18181B] px-4 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                >
+                  {savingEdit ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
