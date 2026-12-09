@@ -15,6 +15,7 @@ import {
   formatTin,
   normalizeTinDigits,
   parseAmount,
+  round2,
 } from './taxEngine';
 
 const MAX_CSV_CHARS = 10 * 1024 * 1024;
@@ -140,6 +141,22 @@ export interface ImportedLedgerResult {
   detectedMode: LedgerMode | null;
   rows: LedgerRow[];
   extractedTins: TinRecord[];
+  autoFixedCount: number;
+}
+
+function isSummaryRowLabel(s: string): boolean {
+  if (!s) return false;
+  return (
+    s === 'TOTAL' ||
+    s === 'TOTALS' ||
+    s === 'GRAND TOTAL' ||
+    s === 'SUBTOTAL' ||
+    s === 'SUB-TOTAL' ||
+    s === 'SUB TOTAL' ||
+    /^TOTAL\b[:\s-]*(?:PURCHASES?|EXPENSES?|SALES?|AMOUNT|FOR\b|$)/.test(s) ||
+    /\bGRAND\s*TOTAL\b/.test(s) ||
+    /\bSUB[\s-]*TOTAL\b/.test(s)
+  );
 }
 
 export function importFilingMatrix(
@@ -148,7 +165,7 @@ export function importFilingMatrix(
   sheetNameHint?: string
 ): ImportedLedgerResult {
   if (matrix.length === 0) {
-    return { detectedMode: null, rows: [], extractedTins: [] };
+    return { detectedMode: null, rows: [], extractedTins: [], autoFixedCount: 0 };
   }
 
   const sheetHintUpper = normalizeHeader(sheetNameHint || '');
@@ -160,7 +177,7 @@ export function importFilingMatrix(
       : null;
   let headerRowIdx = -1;
 
-  for (let r = 0; r < Math.min(25, matrix.length); r++) {
+  for (let r = 0; r < Math.min(30, matrix.length); r++) {
     const rowNorm = matrix[r].map(normalizeHeader);
     if (
       rowNorm.includes('PURCHASES') ||
@@ -183,11 +200,24 @@ export function importFilingMatrix(
       if (detectedMode === null) detectedMode = 'SALES';
     }
 
-    if (
-      rowNorm.includes('DATE') &&
-      (rowNorm.includes('PAYOR') ||
-        rowNorm.some((c) => c.includes('PAYEE') || c.includes('SUPPLIER') || c === 'TIN'))
-    ) {
+    const hasDateCol = rowNorm.some(
+      (c) =>
+        c === 'DATE' ||
+        c === 'TXN DATE' ||
+        c === 'TRANSACTION DATE' ||
+        c === 'OR DATE' ||
+        c === 'INVOICE DATE'
+    );
+    const hasPartyOrTaxCol = rowNorm.some(
+      (c) =>
+        c === 'PAYOR' ||
+        c.includes('PAYEE') ||
+        c.includes('SUPPLIER') ||
+        c === 'TIN' ||
+        c.includes('PARTICULAR')
+    );
+
+    if (hasDateCol && hasPartyOrTaxCol) {
       headerRowIdx = r;
       break;
     }
@@ -195,7 +225,7 @@ export function importFilingMatrix(
 
   if (headerRowIdx < 0 && sheetNameHint) {
     // Sheet has no recognizable ledger columns (e.g. blank or notes sheet)
-    return { detectedMode: null, rows: [], extractedTins: [] };
+    return { detectedMode: null, rows: [], extractedTins: [], autoFixedCount: 0 };
   }
 
   const mode = detectedMode ?? fallbackMode;
@@ -208,16 +238,28 @@ export function importFilingMatrix(
       : [];
   const nextIsSubheader = nextHdr1.some((h) => h === '1%' || h === '2%' || h === '5%');
 
-  const findCol = (
-    pred: (h: string, p1: string, p2: string, idx: number) => boolean,
-    fallback: number
-  ): number => {
-    for (let c = 0; c < Math.max(mainHdr.length, prevHdr1.length, prevHdr2.length, nextHdr1.length); c++) {
+  type ColPredicate = (h: string, p1: string, p2: string, idx: number) => boolean;
+
+  const findCol = (pred: ColPredicate, positionalFallback: number): number => {
+    const colCount = Math.max(mainHdr.length, prevHdr1.length, prevHdr2.length, nextHdr1.length);
+    for (let c = 0; c < colCount; c++) {
       const subOrMain = nextIsSubheader ? nextHdr1[c] || mainHdr[c] || '' : mainHdr[c] || '';
       const parentOrPrev = nextIsSubheader ? mainHdr[c] || prevHdr1[c] || '' : prevHdr1[c] || '';
       if (pred(subOrMain, parentOrPrev, prevHdr2[c] || '', c)) return c;
     }
-    return fallback;
+    return headerRowIdx >= 0 ? -1 : positionalFallback;
+  };
+
+  const findColInOrder = (preds: ColPredicate[], positionalFallback: number): number => {
+    const colCount = Math.max(mainHdr.length, prevHdr1.length, prevHdr2.length, nextHdr1.length);
+    for (const pred of preds) {
+      for (let c = 0; c < colCount; c++) {
+        const subOrMain = nextIsSubheader ? nextHdr1[c] || mainHdr[c] || '' : mainHdr[c] || '';
+        const parentOrPrev = nextIsSubheader ? mainHdr[c] || prevHdr1[c] || '' : prevHdr1[c] || '';
+        if (pred(subOrMain, parentOrPrev, prevHdr2[c] || '', c)) return c;
+      }
+    }
+    return headerRowIdx >= 0 ? -1 : positionalFallback;
   };
 
   const isPurchasesLayout =
@@ -242,10 +284,16 @@ export function importFilingMatrix(
       -1
     );
     if (explicit >= 0 && explicit !== addrIdx) return explicit;
-    if (addrIdx >= 0 && (mainHdr[addrIdx + 1] ?? '') === '' && (prevHdr1[addrIdx + 1] ?? '') === '') {
+    if (
+      addrIdx >= 0 &&
+      addrIdx + 1 < Math.max(mainHdr.length, prevHdr1.length) &&
+      (mainHdr[addrIdx + 1] ?? '') === '' &&
+      (prevHdr1[addrIdx + 1] ?? '') === '' &&
+      (nextHdr1[addrIdx + 1] ?? '') === ''
+    ) {
       return addrIdx + 1;
     }
-    return fallbackIdx;
+    return headerRowIdx >= 0 ? -1 : fallbackIdx;
   };
 
   const pAddr1 = findCol(
@@ -272,9 +320,80 @@ export function importFilingMatrix(
   );
   const sAddr2 = findAddress2Col(sAddr1, 6);
 
+  const isNonVatHeader = (s: string) =>
+    s.includes('NON-VAT') ||
+    s.includes('NON VAT') ||
+    s.includes('NONVAT') ||
+    s.includes('VAT EXEMPT') ||
+    s === 'EXEMPT' ||
+    s.includes('ZERO RATED') ||
+    s.includes('ZERO-RATED');
+
+  const isGrossHeader = (s: string) =>
+    s.includes('GROSS OF VAT') ||
+    s.includes('GROSS VAT') ||
+    s === 'GROSS' ||
+    s === 'GROSS AMOUNT' ||
+    s === 'GROSS PURCHASES' ||
+    s === 'GROSS SALES' ||
+    s === 'VATABLE' ||
+    s === 'VATABLE AMOUNT' ||
+    s === 'VATABLE PURCHASES' ||
+    s === 'VATABLE SALES';
+
+  const isNetHeader = (s: string) =>
+    s.includes('NET OF VAT') ||
+    s.includes('NET VAT') ||
+    s === 'NET' ||
+    s === 'NET AMOUNT' ||
+    s === 'NET PURCHASES' ||
+    s === 'NET SALES' ||
+    s === 'VATABLE NET';
+
+  const isVatHeader = (h: string, p1: string) =>
+    (h === 'VAT' ||
+      h === 'INPUT VAT' ||
+      h === 'OUTPUT VAT' ||
+      h === 'VAT AMOUNT' ||
+      h === 'VAT (12%)' ||
+      h === 'VAT 12%' ||
+      h === '12% VAT' ||
+      (h === '' && (p1 === 'VAT' || p1 === 'INPUT VAT' || p1 === 'OUTPUT VAT'))) &&
+    !p1.includes('WITHHOLDING');
+
+  const isExactTotalHeader = (h: string, p1: string) => h === 'TOTAL' || (h === '' && p1 === 'TOTAL');
+
+  const isTotalAliasHeader = (s: string) =>
+    s !== '' &&
+    !s.includes('WITHHOLDING') &&
+    !s.includes('WHT') &&
+    !s.includes('SUBTOTAL') &&
+    !s.includes('SUB-TOTAL') &&
+    (s === 'TOTAL AMOUNT' ||
+      s === 'TOTAL PURCHASES' ||
+      s === 'TOTAL PURCHASE' ||
+      s === 'TOTAL EXPENSES' ||
+      s === 'TOTAL EXPENSE' ||
+      s === 'TOTAL SALES' ||
+      s === 'TOTAL COST' ||
+      s === 'INVOICE TOTAL' ||
+      s === 'GROSS TOTAL' ||
+      s === 'NET TOTAL' ||
+      s === 'TOTAL (PHP)' ||
+      s === 'TOTAL AMOUNT (PHP)' ||
+      (s.startsWith('TOTAL ') && !s.includes('TAX') && !s.includes('VAT')));
+
+  const datePred: ColPredicate = (h, p1) =>
+    h === 'DATE' ||
+    p1 === 'DATE' ||
+    h === 'TXN DATE' ||
+    h === 'TRANSACTION DATE' ||
+    h === 'OR DATE' ||
+    h === 'INVOICE DATE';
+
   const colMap = isPurchasesLayout
     ? {
-        date: findCol((h, p1) => h === 'DATE' || p1 === 'DATE', 0),
+        date: findCol(datePred, 0),
         month: findCol((h, p1) => h === 'MONTH' || p1 === 'MONTH', 1),
         branch: findCol((h, p1) => h.includes('BRANCH') || h.includes('TRADE NAME') || p1.includes('BRANCH'), 2),
         payor: findCol((h, p1) => h.includes('PAYEE') || h.includes('SUPPLIER') || h === 'PAYOR' || p1.includes('PAYEE'), 3),
@@ -283,17 +402,35 @@ export function importFilingMatrix(
         address: pAddr1,
         address2: pAddr2,
         supportingDocs: findCol((h, p1) => h.includes('SUPPORTING') || p1.includes('SUPPORTING'), 8),
-        referenceNo: findCol((h, p1) => h.includes('REFERENCE') || p1.includes('REFERENCE'), 9),
+        referenceNo: findCol((h, p1) => h.includes('REFERENCE') || p1.includes('REFERENCE') || h === 'INV NO' || h === 'INVOICE NO', 9),
         particular: findCol((h, p1) => h.includes('PARTICULAR') || p1.includes('PARTICULAR'), 10),
         accountTitle: findCol((h, p1) => h.includes('ACCOUNT TITLE') || p1.includes('ACCOUNT TITLE'), 11),
         category: findCol((h, p1) => h.includes('GOODS, SERVICES') || h.includes('GOODS/SERVICES') || p1.includes('GOODS, SERVICES'), 12),
         withholdingAgent: findCol((h, p1) => h.includes('WITHHOLDING AGENT') || p1.includes('WITHHOLDING AGENT'), 13),
         privateOrGovt: -1,
-        nonVatExempt: findCol((h, p1) => h.includes('NON-VAT') || p1.includes('NON-VAT'), 14),
-        grossOfVat: findCol((h, p1) => h.includes('GROSS OF VAT') || p1.includes('GROSS OF VAT'), 15),
-        netOfVat: findCol((h, p1) => h.includes('NET OF VAT') || p1.includes('NET OF VAT'), 16),
-        vat: findCol((h, p1) => h === 'VAT' || p1 === 'VAT', 17),
-        total: findCol((h, p1) => h === 'TOTAL' || p1 === 'TOTAL', 18),
+        nonVatExempt: findCol((h, p1, p2) => isNonVatHeader(h) || isNonVatHeader(p1) || isNonVatHeader(p2), 14),
+        grossOfVat: findColInOrder(
+          [
+            (h, p1) => h.includes('GROSS OF VAT') || p1.includes('GROSS OF VAT'),
+            (h, p1, p2) => isGrossHeader(h) || isGrossHeader(p1) || isGrossHeader(p2),
+          ],
+          15
+        ),
+        netOfVat: findColInOrder(
+          [
+            (h, p1) => h.includes('NET OF VAT') || p1.includes('NET OF VAT'),
+            (h, p1, p2) => isNetHeader(h) || isNetHeader(p1) || isNetHeader(p2),
+          ],
+          16
+        ),
+        vat: findCol((h, p1) => isVatHeader(h, p1), 17),
+        total: findColInOrder(
+          [
+            isExactTotalHeader,
+            (h, p1, p2) => isTotalAliasHeader(h) || isTotalAliasHeader(p1) || isTotalAliasHeader(p2),
+          ],
+          18
+        ),
         wtGoods1: findCol((h, p1) => h === '1%' || p1 === 'GOODS', 19),
         wtServices2: findCol((h, p1) => h === '2%' || p1 === 'SERVICES', 20),
         wtRental5: findCol((h, p1) => (h === '5%' && p1 === 'RENTAL') || p1 === 'RENTAL' || h === '5%', 21),
@@ -302,7 +439,7 @@ export function importFilingMatrix(
         remarks: -1,
       }
     : {
-        date: findCol((h, p1) => h === 'DATE' || p1 === 'DATE', 0),
+        date: findCol(datePred, 0),
         month: findCol((h, p1) => h === 'MONTH' || p1 === 'MONTH', 1),
         branch: findCol((h, p1) => h.includes('BRANCH') || h.includes('TRADE NAME') || p1.includes('BRANCH'), 2),
         payor: findCol((h, p1) => h === 'PAYOR' || p1 === 'PAYOR' || h.includes('SUPPLIER') || h.includes('PAYEE'), 3),
@@ -317,11 +454,29 @@ export function importFilingMatrix(
         category: findCol((h, p1) => h.includes('GOODS, SERVICES') || h.includes('GOODS/SERVICES') || p1.includes('GOODS, SERVICES'), 7),
         withholdingAgent: -1,
         privateOrGovt: findCol((h, p1) => h.includes('PRIVATE') || p1.includes('PRIVATE'), 8),
-        nonVatExempt: findCol((h, p1) => h.includes('NON-VAT') || p1.includes('NON-VAT'), 9),
-        grossOfVat: findCol((h, p1) => h.includes('GROSS OF VAT') || p1.includes('GROSS OF VAT'), 10),
-        netOfVat: findCol((h, p1) => h.includes('NET OF VAT') || p1.includes('NET OF VAT'), 11),
-        vat: findCol((h, p1) => h === 'VAT' || p1 === 'VAT', 12),
-        total: findCol((h, p1) => h === 'TOTAL' || p1 === 'TOTAL', 13),
+        nonVatExempt: findCol((h, p1, p2) => isNonVatHeader(h) || isNonVatHeader(p1) || isNonVatHeader(p2), 9),
+        grossOfVat: findColInOrder(
+          [
+            (h, p1) => h.includes('GROSS OF VAT') || p1.includes('GROSS OF VAT'),
+            (h, p1, p2) => isGrossHeader(h) || isGrossHeader(p1) || isGrossHeader(p2),
+          ],
+          10
+        ),
+        netOfVat: findColInOrder(
+          [
+            (h, p1) => h.includes('NET OF VAT') || p1.includes('NET OF VAT'),
+            (h, p1, p2) => isNetHeader(h) || isNetHeader(p1) || isNetHeader(p2),
+          ],
+          11
+        ),
+        vat: findCol((h, p1) => isVatHeader(h, p1), 12),
+        total: findColInOrder(
+          [
+            isExactTotalHeader,
+            (h, p1, p2) => isTotalAliasHeader(h) || isTotalAliasHeader(p1) || isTotalAliasHeader(p2),
+          ],
+          13
+        ),
         wtGoods1: findCol((h, p1) => h === '1%' || p1 === 'GOODS', 14),
         wtServices2: findCol((h, p1) => h === '2%' || p1 === 'SERVICES', 15),
         wtRental5: findCol((h, p1) => (h === '5%' && p1 === 'RENTAL') || p1 === 'RENTAL', 16),
@@ -334,6 +489,7 @@ export function importFilingMatrix(
   const importedRows: LedgerRow[] = [];
   const tinMap = new Map<string, TinRecord>();
   const now = new Date().toISOString();
+  let autoFixedCount = 0;
 
   let lastHeader = {
     date: '',
@@ -358,6 +514,10 @@ export function importFilingMatrix(
     const rawTin = getCell(colMap.tin);
     const rawAddress = getCell(colMap.address);
     const rawAddress2 = getCell(colMap.address2);
+    const rawSupportingDocs = getCell(colMap.supportingDocs).trim();
+    const rawReferenceNo = getCell(colMap.referenceNo).trim();
+    const rawParticular = getCell(colMap.particular).trim();
+    const rawAccountTitle = getCell(colMap.accountTitle).trim();
     const rawCategory = normalizeHeader(getCell(colMap.category));
     const rawPrivGovt = normalizeHeader(getCell(colMap.privateOrGovt));
     const rawClass = normalizeHeader(getCell(colMap.classification));
@@ -365,29 +525,38 @@ export function importFilingMatrix(
 
     const rawDateUpper = normalizeHeader(rawDate);
     const rawPayorUpper = normalizeHeader(rawPayor);
+    const rawParticularUpper = normalizeHeader(rawParticular);
+    const rawAccountUpper = normalizeHeader(rawAccountTitle);
     const firstNonEmpty = normalizeHeader(cells.find((c) => Boolean(c && c.trim())) ?? '');
+    const hasAnyIdentifier = Boolean(
+      rawDate ||
+        rawPayor ||
+        rawBranch ||
+        rawTin ||
+        rawSupportingDocs ||
+        rawReferenceNo ||
+        rawParticular ||
+        rawAccountTitle
+    );
+
     if (
-      rawDateUpper === 'TOTAL' ||
-      rawDateUpper === 'GRAND TOTAL' ||
-      rawPayorUpper === 'TOTAL' ||
-      rawPayorUpper === 'GRAND TOTAL' ||
-      rawPayorUpper === 'SUBTOTAL' ||
-      rawPayorUpper === 'SUB-TOTAL' ||
+      isSummaryRowLabel(rawDateUpper) ||
       (!rawDate &&
-        !rawPayor &&
-        (firstNonEmpty === 'TOTAL' ||
-          firstNonEmpty === 'GRAND TOTAL' ||
-          firstNonEmpty === 'SUBTOTAL' ||
-          firstNonEmpty === 'SUB-TOTAL'))
+        !rawTin &&
+        (isSummaryRowLabel(rawPayorUpper) ||
+          isSummaryRowLabel(firstNonEmpty) ||
+          isSummaryRowLabel(rawParticularUpper) ||
+          isSummaryRowLabel(rawAccountUpper))) ||
+      !hasAnyIdentifier
     ) {
       continue;
     }
 
-    const nonVatExempt = parseAmount(getCell(colMap.nonVatExempt));
-    const grossOfVat = parseAmount(getCell(colMap.grossOfVat));
-    const netOfVat = parseAmount(getCell(colMap.netOfVat));
-    const vat = parseAmount(getCell(colMap.vat));
-    const total = parseAmount(getCell(colMap.total));
+    let nonVatExempt = parseAmount(getCell(colMap.nonVatExempt));
+    let grossOfVat = parseAmount(getCell(colMap.grossOfVat));
+    let netOfVat = parseAmount(getCell(colMap.netOfVat));
+    let vat = parseAmount(getCell(colMap.vat));
+    const rawTotal = parseAmount(getCell(colMap.total));
     const wtGoods1 = parseAmount(getCell(colMap.wtGoods1));
     const wtServices2 = parseAmount(getCell(colMap.wtServices2));
     const wtRental5 = parseAmount(getCell(colMap.wtRental5));
@@ -403,10 +572,77 @@ export function importFilingMatrix(
       grossOfVat !== null ||
       netOfVat !== null ||
       vat !== null ||
-      total !== null ||
+      rawTotal !== null ||
       actual !== null;
 
     if (!hasTransactionData) continue;
+
+    let repairedRowMath = false;
+
+    if (grossOfVat !== null && grossOfVat > 0) {
+      const calcNet = round2(grossOfVat / 1.12);
+      const calcVat = round2(grossOfVat - calcNet);
+      const currentNetPlusVat = round2((netOfVat ?? 0) + (vat ?? 0));
+      if (
+        netOfVat === null ||
+        netOfVat <= 0 ||
+        vat === null ||
+        vat <= 0 ||
+        Math.abs(currentNetPlusVat - grossOfVat) > 0.05
+      ) {
+        if (
+          vat !== null &&
+          vat > 0 &&
+          (netOfVat === null || netOfVat <= 0) &&
+          vat < grossOfVat &&
+          Math.abs(vat - calcVat) <= 0.15
+        ) {
+          netOfVat = round2(grossOfVat - vat);
+        } else if (
+          netOfVat !== null &&
+          netOfVat > 0 &&
+          (vat === null || vat <= 0) &&
+          netOfVat < grossOfVat &&
+          Math.abs(netOfVat - calcNet) <= 0.15
+        ) {
+          vat = round2(grossOfVat - netOfVat);
+        } else {
+          netOfVat = calcNet;
+          vat = calcVat;
+        }
+        repairedRowMath = true;
+      }
+    } else if (grossOfVat !== null && grossOfVat < 0) {
+      const calcNet = round2(grossOfVat / 1.12);
+      const calcVat = round2(grossOfVat - calcNet);
+      const currentNetPlusVat = round2((netOfVat ?? 0) + (vat ?? 0));
+      if (
+        netOfVat === null ||
+        vat === null ||
+        Math.abs(currentNetPlusVat - grossOfVat) > 0.05
+      ) {
+        netOfVat = calcNet;
+        vat = calcVat;
+        repairedRowMath = true;
+      }
+    } else if ((grossOfVat === null || grossOfVat === 0) && ((netOfVat ?? 0) > 0 || (vat ?? 0) > 0)) {
+      if ((netOfVat ?? 0) > 0 && (vat === null || vat <= 0)) {
+        vat = round2((netOfVat ?? 0) * 0.12);
+      } else if ((vat ?? 0) > 0 && (netOfVat === null || netOfVat <= 0)) {
+        netOfVat = round2((vat ?? 0) / 0.12);
+      }
+      grossOfVat = round2((netOfVat ?? 0) + (vat ?? 0));
+      repairedRowMath = true;
+    } else if (
+      nonVatExempt === null &&
+      grossOfVat === null &&
+      netOfVat === null &&
+      vat === null &&
+      rawTotal !== null &&
+      rawTotal !== 0
+    ) {
+      nonVatExempt = round2(rawTotal);
+    }
 
     const hasOwnHeader = Boolean(rawDate || rawPayor || rawBranch || rawTin);
     const date = (rawDate || (hasOwnHeader ? '' : lastHeader.date)).slice(0, 32);
@@ -457,9 +693,6 @@ export function importFilingMatrix(
         : 'NO'
       : undefined;
 
-    const hasManualBackwardValues =
-      grossOfVat === null && (netOfVat !== null || vat !== null || total !== null);
-
     const row: LedgerRow = {
       id: `imp-${Date.now()}-${r}-${Math.random().toString(36).slice(2, 7)}`,
       date,
@@ -473,19 +706,19 @@ export function importFilingMatrix(
       privateOrGovt,
       payeeClassification,
       supportingDocs: isPurchasesLayout
-        ? getCell(colMap.supportingDocs).trim().toUpperCase().slice(0, 120)
+        ? rawSupportingDocs.toUpperCase().slice(0, 120)
         : undefined,
-      referenceNo: isPurchasesLayout ? getCell(colMap.referenceNo).trim().slice(0, 120) : undefined,
-      particular: isPurchasesLayout ? getCell(colMap.particular).trim().toUpperCase().slice(0, 300) : undefined,
+      referenceNo: isPurchasesLayout ? rawReferenceNo.slice(0, 120) : undefined,
+      particular: isPurchasesLayout ? rawParticular.toUpperCase().slice(0, 300) : undefined,
       accountTitle: isPurchasesLayout
-        ? getCell(colMap.accountTitle).trim().toUpperCase().slice(0, 150)
+        ? rawAccountTitle.toUpperCase().slice(0, 150)
         : undefined,
       withholdingAgent,
       nonVatExempt,
       grossOfVat,
       netOfVat,
       vat,
-      total,
+      total: rawTotal,
       wtGoods1,
       wtServices2,
       wtRental5,
@@ -493,30 +726,80 @@ export function importFilingMatrix(
       actual,
       remarks,
       applyGovtVat5,
-      manualOverride: hasManualBackwardValues,
+      manualOverride: repairedRowMath,
       createdAt: now,
       updatedAt: now,
     };
 
     importedRows.push(row);
+  }
 
-    const digits = normalizeTinDigits(tin);
-    if (digits && payor) {
-      const taxStatus: TaxStatus = (grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT';
+  // Detect sheet TOTAL convention (Ex-VAT vs Gross) for PURCHASES so broken/missing totals repair consistently
+  let exVatMatches = 0;
+  let grossMatches = 0;
+  if (isPurchasesLayout) {
+    for (const row of importedRows) {
+      if ((row.grossOfVat ?? 0) <= 0 || row.total === null) continue;
+      const grossTotal = round2((row.nonVatExempt ?? 0) + (row.grossOfVat ?? 0));
+      const exVatTotal = round2((row.nonVatExempt ?? 0) + (row.netOfVat ?? 0));
+      const matchesGross = Math.abs(row.total - grossTotal) <= 0.05;
+      const matchesExVat = Math.abs(row.total - exVatTotal) <= 0.05;
+      if (matchesExVat && !matchesGross) exVatMatches += 1;
+      else if (matchesGross && !matchesExVat) grossMatches += 1;
+    }
+  }
+  const preferExVatTotal = isPurchasesLayout && exVatMatches > grossMatches;
+
+  for (const row of importedRows) {
+    const wasMathRepaired = row.manualOverride;
+    const grossTotal = round2((row.nonVatExempt ?? 0) + (row.grossOfVat ?? 0));
+    const exVatTotal = round2((row.nonVatExempt ?? 0) + (row.netOfVat ?? 0));
+    let fixedTotalThisRow = false;
+
+    if (grossTotal !== 0 || exVatTotal !== 0) {
+      const matchesGross = row.total !== null && Math.abs(row.total - grossTotal) <= 0.05;
+      const matchesExVat =
+        isPurchasesLayout &&
+        row.total !== null &&
+        exVatTotal !== 0 &&
+        Math.abs(row.total - exVatTotal) <= 0.05;
+
+      if (matchesGross) {
+        row.total = grossTotal;
+        row.manualOverride = false;
+      } else if (matchesExVat) {
+        row.total = exVatTotal;
+        row.manualOverride = (row.grossOfVat ?? 0) !== 0;
+      } else {
+        row.total = preferExVatTotal ? exVatTotal : grossTotal;
+        row.manualOverride = preferExVatTotal && (row.grossOfVat ?? 0) !== 0;
+        fixedTotalThisRow = true;
+      }
+    } else {
+      row.manualOverride = false;
+    }
+
+    if (fixedTotalThisRow || wasMathRepaired) {
+      autoFixedCount += 1;
+    }
+
+    const digits = normalizeTinDigits(row.tin);
+    if (digits && row.payor) {
+      const taxStatus: TaxStatus = (row.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT';
       tinMap.set(digits, {
         id: `tin-${digits}`,
         tin: formatTin(digits),
         digits,
-        payor,
-        branchTradeName,
-        address,
-        address2,
-        defaultPrivateOrGovt: privateOrGovt,
-        defaultCategory: category,
+        payor: row.payor,
+        branchTradeName: row.branchTradeName,
+        address: row.address,
+        address2: row.address2,
+        defaultPrivateOrGovt: row.privateOrGovt,
+        defaultCategory: row.category,
         defaultTaxStatus: taxStatus,
-        defaultPayeeClassification: payeeClassification,
+        defaultPayeeClassification: row.payeeClassification,
         defaultAccountTitle: row.accountTitle,
-        defaultWithholdingAgent: withholdingAgent,
+        defaultWithholdingAgent: row.withholdingAgent,
         createdAt: now,
         updatedAt: now,
       });
@@ -527,6 +810,7 @@ export function importFilingMatrix(
     detectedMode: isPurchasesLayout ? 'PURCHASES' : detectedMode ?? fallbackMode,
     rows: importedRows,
     extractedTins: Array.from(tinMap.values()),
+    autoFixedCount,
   };
 }
 

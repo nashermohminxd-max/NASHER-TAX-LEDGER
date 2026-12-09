@@ -712,22 +712,6 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     };
   };
 
-  const handleToggleLineManualOverride = (key: string, override: boolean) => {
-    setLines((prev) =>
-      prev.map((ln) => {
-        if (ln.key !== key) return ln;
-        if (override) {
-          return prepareLineForManualBackward(ln);
-        }
-        return recomputeDraftLine(
-          { ...ln, manualOverride: false, purchasesBackwardMode: false },
-          privateOrGovt,
-          withholdingAgent
-        );
-      })
-    );
-  };
-
   const updateLine = (
     key: string,
     patch: Partial<SplitLineDraft>,
@@ -2151,35 +2135,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-2">
-                      <label
-                        title={
-                          mode === 'PURCHASES'
-                            ? 'Backward formula: add VAT + TOTAL to compute REAL AMOUNT, then deduct NON-VAT for GROSS AMOUNT'
-                            : 'Manually edit computed VAT and withholding fields'
-                        }
-                        className={`inline-flex h-8 items-center gap-1.5 text-xs cursor-pointer select-none ${
-                          mode === 'PURCHASES' && (ln.manualOverride || !autoCalcEnabled)
-                            ? 'font-semibold text-amber-800'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={ln.manualOverride || !autoCalcEnabled}
-                          disabled={!autoCalcEnabled}
-                          onChange={(e) => handleToggleLineManualOverride(ln.key, e.target.checked)}
-                          className="h-4 w-4 rounded border-slate-300 text-amber-600"
-                        />
-                        <span className="whitespace-nowrap">Manual Override</span>
-                        {mode === 'PURCHASES' && (ln.purchasesBackwardMode || !autoCalcEnabled) && (
-                          <span className="text-[11px] font-medium text-amber-700 whitespace-nowrap">
-                            (VAT + TOTAL → Real)
-                          </span>
-                        )}
-                      </label>
-
-                      {entryType === 'SPLIT' && lines.length > 1 && (
+                    {entryType === 'SPLIT' && lines.length > 1 && (
+                      <div className="flex items-center justify-end">
                         <button
                           type="button"
                           onClick={() => handleRemoveSplitLine(ln.key)}
@@ -2189,8 +2146,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* PURCHASES Particular & Account Title */}

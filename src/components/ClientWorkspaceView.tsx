@@ -935,11 +935,13 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       let salesToImport: LedgerRow[] = [];
       let purchasesToImport: LedgerRow[] = [];
       let extractedTins: TinRecord[] = [];
+      let autoFixedCount = 0;
 
       if (isCsv) {
         const text = await file.text();
         const result = importFilingCsv(text, taxMode);
         extractedTins = result.extractedTins;
+        autoFixedCount = result.autoFixedCount;
         if (result.detectedMode === 'SALES') {
           salesToImport = result.rows;
         } else {
@@ -950,6 +952,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         salesToImport = result.salesRows;
         purchasesToImport = result.purchasesRows;
         extractedTins = result.extractedTins;
+        autoFixedCount = result.autoFixedCount;
       }
 
       if (salesToImport.length === 0 && purchasesToImport.length === 0) {
@@ -1045,14 +1048,19 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         setSyncError(undefined);
       }
 
+      const fixedSuffix =
+        autoFixedCount > 0
+          ? ` (auto-fixed ${autoFixedCount} row total${autoFixedCount === 1 ? '' : 's'})`
+          : '';
+
       if (persistedSales.length > 0 && persistedExpenses.length > 0) {
         showToast(
-          `Imported ${persistedSales.length} SALES & ${persistedExpenses.length} EXPENSES rows & synced to Admin Storage.`
+          `Imported ${persistedSales.length} SALES & ${persistedExpenses.length} EXPENSES rows${fixedSuffix} & synced to Admin Storage.`
         );
       } else if (persistedSales.length > 0) {
-        showToast(`Imported ${persistedSales.length} SALES rows & saved to Admin Storage.`);
+        showToast(`Imported ${persistedSales.length} SALES rows${fixedSuffix} & saved to Admin Storage.`);
       } else {
-        showToast(`Imported ${persistedExpenses.length} EXPENSES rows & saved to Admin Storage.`);
+        showToast(`Imported ${persistedExpenses.length} EXPENSES rows${fixedSuffix} & saved to Admin Storage.`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to parse spreadsheet file.';

@@ -256,20 +256,29 @@ export function toIsoDateInput(dateStr: string): string {
   return '';
 }
 
+function stripCurrencyMarkers(raw: string): string {
+  return (raw || '')
+    .replace(/\bphp\b/gi, '')
+    .replace(/₱/g, '')
+    .trim();
+}
+
 export function isFormulaExpression(raw: string): boolean {
   const trimmed = (raw || '').trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('=')) return true;
-  const cleaned = trimmed.replace(/,/g, '').replace(/₱/g, '').replace(/\s+/g, '');
+  const noCurr = stripCurrencyMarkers(trimmed);
+  if (/^\(\s*[0-9,]+(?:\.\d+)?\s*\)$/.test(noCurr)) return false;
+  const cleaned = noCurr.replace(/,/g, '').replace(/\s+/g, '');
   if (/[+*/()]/.test(cleaned)) return true;
-  return /.+-/.test(cleaned);
+  return /.+-.+/.test(cleaned);
 }
 
 export function evaluateFormulaExpression(raw: string): number | null {
   let expr = (raw || '').trim();
   if (!expr) return null;
   if (expr.startsWith('=')) expr = expr.slice(1);
-  expr = expr.replace(/,/g, '').replace(/₱/g, '').replace(/\s+/g, '');
+  expr = stripCurrencyMarkers(expr).replace(/,/g, '').replace(/\s+/g, '');
   if (!expr) return null;
 
   type Token = { type: 'num'; value: number } | { type: 'op'; value: string };
@@ -368,18 +377,38 @@ export function evaluateFormulaExpression(raw: string): number | null {
 export function parseAmount(raw: string | number | null | undefined): number | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === 'number') {
-    if (!Number.isFinite(raw) || raw === 0) return null;
+    if (!Number.isFinite(raw) || round2(raw) === 0) return null;
     return round2(raw);
   }
-  if (isFormulaExpression(raw)) {
-    const evaluated = evaluateFormulaExpression(raw);
+  const trimmed = stripCurrencyMarkers(raw);
+  if (!trimmed || trimmed === '-' || trimmed === '--' || /^n\/a$/i.test(trimmed) || trimmed.startsWith('#')) {
+    return null;
+  }
+
+  const acctNegMatch = /^\(\s*([0-9,]+(?:\.\d+)?)\s*\)$/.exec(trimmed);
+  if (acctNegMatch) {
+    const n = Number(acctNegMatch[1].replace(/,/g, ''));
+    if (!Number.isFinite(n) || round2(n) === 0) return null;
+    return round2(-n);
+  }
+
+  const trailingNegMatch = /^([0-9,]+(?:\.\d+)?)\s*-$/.exec(trimmed);
+  if (trailingNegMatch) {
+    const n = Number(trailingNegMatch[1].replace(/,/g, ''));
+    if (!Number.isFinite(n) || round2(n) === 0) return null;
+    return round2(-n);
+  }
+
+  if (isFormulaExpression(trimmed)) {
+    const evaluated = evaluateFormulaExpression(trimmed);
     if (evaluated === null || evaluated === 0) return null;
     return evaluated;
   }
-  const cleaned = raw.replace(/,/g, '').replace(/₱/g, '').trim();
+
+  const cleaned = trimmed.replace(/,/g, '').replace(/\s+/g, '');
   if (!cleaned || cleaned === '-') return null;
   const num = Number(cleaned);
-  if (!Number.isFinite(num) || num === 0) return null;
+  if (!Number.isFinite(num) || round2(num) === 0) return null;
   return round2(num);
 }
 
