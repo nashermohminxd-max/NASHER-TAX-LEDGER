@@ -10,7 +10,7 @@ import type {
 } from '../types/tax';
 import { getLatestPeriodFromRows } from './taxEngine';
 
-export const DEFAULT_ACCOUNT_TITLES = [
+const LEGACY_DEFAULT_ACCOUNT_TITLES = [
   'COST OF GOODS SOLD',
   'FUEL & OIL',
   'UTILITIES EXPENSE',
@@ -24,6 +24,18 @@ export const DEFAULT_ACCOUNT_TITLES = [
   'REPRESENTATION EXPENSE',
   'MISCELLANEOUS EXPENSE',
 ];
+
+export const DEFAULT_ACCOUNT_TITLES: string[] = [];
+
+export function stripLegacyDefaultAccountTitles(titles: string[]): string[] {
+  if (
+    titles.length === LEGACY_DEFAULT_ACCOUNT_TITLES.length &&
+    titles.every((t, idx) => t === LEGACY_DEFAULT_ACCOUNT_TITLES[idx])
+  ) {
+    return [];
+  }
+  return titles;
+}
 
 export const REGISTRY_KEYS = {
   CLIENTS: 'ph_taxledger_clients_v1',
@@ -189,7 +201,9 @@ export function loadClientWorkspace(clientId: string): {
     salesRows,
     purchasesRows,
     tinDirectory: upgradeTinRecords(safeLoadJson<TinRecord[]>(keys.TINS, [])),
-    accountTitles: safeLoadJson<string[]>(keys.ACCOUNT_TITLES, DEFAULT_ACCOUNT_TITLES),
+    accountTitles: stripLegacyDefaultAccountTitles(
+      safeLoadJson<string[]>(keys.ACCOUNT_TITLES, DEFAULT_ACCOUNT_TITLES)
+    ),
     monthCover: savedMonth || latest.month,
     yearCover: savedYear || latest.year,
   };

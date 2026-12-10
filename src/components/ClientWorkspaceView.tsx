@@ -69,11 +69,14 @@ import {
   collectAvailableYears,
   computeLedgerTotals,
   formatAccounting,
+  formatTin,
   getLatestPeriodFromRows,
   getRowExpectedActual,
   getRowFilingMonth,
   getRowFilingYear,
+  isValidTinDigits,
   nextCategoryCycle,
+  normalizeTinDigits,
   recalculateExistingRow,
   round2,
   rowMatchesPeriod,
@@ -313,6 +316,18 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           const cleanedCustomYears = bundle.customYears.filter(
             (y) => y !== '2045' && y !== '5556'
           );
+          const accountClearedKey = `ph_taxledger_c_${client.id}_accounts_cleared_v1`;
+          let shouldClearExistingAccountList = false;
+          try {
+            if (localStorage.getItem(accountClearedKey) !== 'true') {
+              localStorage.setItem(accountClearedKey, 'true');
+              shouldClearExistingAccountList = bundle.accountTitles.length > 0;
+            }
+          } catch {
+            // ignore storage errors
+          }
+          const resolvedAccountTitles = shouldClearExistingAccountList ? [] : bundle.accountTitles;
+
           salesRowsRef.current = bundle.salesRows;
           expenseRowsRef.current = bundle.expenseRows;
           monthCoverRef.current = bundle.monthCover;
@@ -326,7 +341,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           setSalesRows(bundle.salesRows);
           setExpenseRows(bundle.expenseRows);
           setTinDirectory(bundle.tinDirectory ?? []);
-          setAccountTitles(bundle.accountTitles);
+          setAccountTitles(resolvedAccountTitles);
           setMonthCover(bundle.monthCover);
           setYearCover(normalizedYearCover);
           setCustomYears(cleanedCustomYears);
@@ -378,6 +393,18 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           ? bundle.yearCover
           : '2026';
 
+      const accountClearedKey = `ph_taxledger_c_${client.id}_accounts_cleared_v1`;
+      let shouldClearExistingAccountList = false;
+      try {
+        if (localStorage.getItem(accountClearedKey) !== 'true') {
+          localStorage.setItem(accountClearedKey, 'true');
+          shouldClearExistingAccountList = bundle.accountTitles.length > 0;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      const resolvedAccountTitles = shouldClearExistingAccountList ? [] : bundle.accountTitles;
+
       salesRowsRef.current = bundle.salesRows;
       expenseRowsRef.current = bundle.expenseRows;
       monthCoverRef.current = bundle.monthCover;
@@ -392,7 +419,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       setSalesRows(bundle.salesRows);
       setExpenseRows(bundle.expenseRows);
       setTinDirectory(bundle.tinDirectory ?? []);
-      setAccountTitles(bundle.accountTitles);
+      setAccountTitles(resolvedAccountTitles);
       setMonthCover(bundle.monthCover);
       setYearCover(normalizedYearCover);
       setCustomYears(nextCustomYears);
@@ -751,6 +778,50 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
             : `Saved entry (${ledgerTab === 'EXPENSE' ? 'EXPENSES' : 'SALES'}) & synced to Admin Storage.`
         );
       }
+      if (!isCloudSyncMode && !isSupabaseMode) {
+        const nowIso = new Date().toISOString();
+        setTinDirectory((prev) => {
+          const map = new Map(prev.map((t) => [t.digits, t]));
+          persisted.forEach((r) => {
+            const digits = normalizeTinDigits(r.tin);
+            if (!isValidTinDigits(digits) || !r.payor?.trim()) return;
+            const prevTin = map.get(digits);
+            const nextClass =
+              r.payeeClassification === 'INDIVIDUAL' || r.payeeClassification === 'CORP'
+                ? r.payeeClassification
+                : r.entryKind === 'EXPENSE'
+                ? r.payeeClassification ?? prevTin?.defaultPayeeClassification ?? 'N/A'
+                : prevTin?.defaultPayeeClassification ?? 'N/A';
+            map.set(digits, {
+              id: prevTin?.id ?? `tin-${digits}`,
+              tin: formatTin(digits) || r.tin,
+              digits,
+              payor: r.payor.trim().toUpperCase() || prevTin?.payor || '',
+              branchTradeName:
+                (r.branchTradeName ?? '').trim().toUpperCase() || prevTin?.branchTradeName || '',
+              address: (r.address ?? '').trim().toUpperCase() || prevTin?.address || '',
+              address2: (r.address2 ?? '').trim().toUpperCase() || prevTin?.address2 || '',
+              defaultPrivateOrGovt:
+                r.entryKind === 'SALES' || !prevTin
+                  ? r.privateOrGovt ?? 'PRIVATE'
+                  : prevTin.defaultPrivateOrGovt ?? 'PRIVATE',
+              defaultCategory: r.category ?? prevTin?.defaultCategory ?? 'GOODS',
+              defaultTaxStatus: (r.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT',
+              defaultPayeeClassification: nextClass,
+              defaultAccountTitle:
+                (r.accountTitle ?? '').trim().toUpperCase() || prevTin?.defaultAccountTitle || '',
+              defaultWithholdingAgent:
+                r.entryKind === 'EXPENSE' || !prevTin
+                  ? r.withholdingAgent ?? prevTin?.defaultWithholdingAgent ?? 'YES'
+                  : prevTin.defaultWithholdingAgent ?? 'YES',
+              createdAt: prevTin?.createdAt ?? nowIso,
+              updatedAt: nowIso,
+            });
+          });
+          return Array.from(map.values());
+        });
+      }
+
       if (isSupabaseMode || isCloudSyncMode) {
         setSyncStatus('synced');
         setSyncError(undefined);
@@ -937,9 +1008,62 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       let extractedTins: TinRecord[] = [];
       let autoFixedCount = 0;
 
+      const knownTinsMap = new Map<string, TinRecord>();
+      tinDirectory.forEach((t) => {
+        const digits = t.digits || normalizeTinDigits(t.tin);
+        if (digits && t.payor?.trim()) {
+          knownTinsMap.set(digits, { ...t, digits });
+        }
+      });
+      const mergeRowIntoKnownMap = (r: LedgerRow, isExpense: boolean) => {
+        const digits = normalizeTinDigits(r.tin);
+        if (!isValidTinDigits(digits) || !r.payor?.trim()) return;
+        const prev = knownTinsMap.get(digits);
+        const rowClass =
+          isExpense &&
+          (r.payeeClassification === 'INDIVIDUAL' || r.payeeClassification === 'CORP')
+            ? r.payeeClassification
+            : undefined;
+        const nextClass =
+          rowClass ??
+          (prev?.defaultPayeeClassification === 'INDIVIDUAL' ||
+          prev?.defaultPayeeClassification === 'CORP'
+            ? prev.defaultPayeeClassification
+            : 'N/A');
+        knownTinsMap.set(digits, {
+          id: prev?.id ?? `tin-${digits}`,
+          tin: formatTin(digits) || r.tin,
+          digits,
+          payor: prev?.payor?.trim() ? prev.payor : r.payor,
+          branchTradeName: prev?.branchTradeName?.trim()
+            ? prev.branchTradeName
+            : r.branchTradeName || '',
+          address: prev?.address?.trim() ? prev.address : r.address || '',
+          address2: prev?.address2?.trim() ? prev.address2 : r.address2 || '',
+          defaultPrivateOrGovt: !isExpense
+            ? r.privateOrGovt ?? prev?.defaultPrivateOrGovt
+            : prev?.defaultPrivateOrGovt ?? r.privateOrGovt,
+          defaultCategory: prev?.defaultCategory ?? r.category,
+          defaultTaxStatus:
+            prev?.defaultTaxStatus ?? ((r.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT'),
+          defaultPayeeClassification: nextClass,
+          defaultAccountTitle: prev?.defaultAccountTitle?.trim()
+            ? prev.defaultAccountTitle
+            : r.accountTitle || '',
+          defaultWithholdingAgent: isExpense
+            ? r.withholdingAgent ?? prev?.defaultWithholdingAgent
+            : prev?.defaultWithholdingAgent,
+          createdAt: prev?.createdAt ?? r.createdAt,
+          updatedAt: r.updatedAt || prev?.updatedAt || new Date().toISOString(),
+        });
+      };
+      expenseRowsRef.current.forEach((r) => mergeRowIntoKnownMap(r, true));
+      salesRowsRef.current.forEach((r) => mergeRowIntoKnownMap(r, false));
+      const knownTinsForImport = Array.from(knownTinsMap.values());
+
       if (isCsv) {
         const text = await file.text();
-        const result = importFilingCsv(text, taxMode);
+        const result = importFilingCsv(text, taxMode, knownTinsForImport);
         extractedTins = result.extractedTins;
         autoFixedCount = result.autoFixedCount;
         if (result.detectedMode === 'SALES') {
@@ -948,7 +1072,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           purchasesToImport = result.rows;
         }
       } else {
-        const result = await importFilingXlsxWorkbook(file, taxMode);
+        const result = await importFilingXlsxWorkbook(file, taxMode, knownTinsForImport);
         salesToImport = result.salesRows;
         purchasesToImport = result.purchasesRows;
         extractedTins = result.extractedTins;
@@ -997,16 +1121,6 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           ...persistedExpenses,
           ...prev,
         ]);
-        const importedTitles = Array.from(
-          new Set(
-            persistedExpenses
-              .map((r) => (r.accountTitle ?? '').trim().toUpperCase())
-              .filter(Boolean)
-          )
-        );
-        if (importedTitles.length > 0) {
-          setAccountTitles((prev) => Array.from(new Set([...prev, ...importedTitles])));
-        }
         const expensePeriod = getLatestPeriodFromRows(persistedExpenses);
         await syncPeriodsToAdminVault(
           'EXPENSE',
@@ -1021,7 +1135,34 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         setTinDirectory((prev) => {
           const map = new Map(prev.map((t) => [t.digits, t]));
           extractedTins.forEach((t) => {
-            if (t.digits) map.set(t.digits, { ...map.get(t.digits), ...t });
+            if (!t.digits) return;
+            const prevTin = map.get(t.digits);
+            if (!prevTin) {
+              map.set(t.digits, t);
+              return;
+            }
+            const nextClass =
+              t.defaultPayeeClassification === 'INDIVIDUAL' ||
+              t.defaultPayeeClassification === 'CORP'
+                ? t.defaultPayeeClassification
+                : prevTin.defaultPayeeClassification === 'INDIVIDUAL' ||
+                  prevTin.defaultPayeeClassification === 'CORP'
+                ? prevTin.defaultPayeeClassification
+                : t.defaultPayeeClassification ?? prevTin.defaultPayeeClassification;
+            map.set(t.digits, {
+              ...prevTin,
+              ...t,
+              payor: t.payor?.trim() ? t.payor : prevTin.payor,
+              branchTradeName: t.branchTradeName?.trim()
+                ? t.branchTradeName
+                : prevTin.branchTradeName,
+              address: t.address?.trim() ? t.address : prevTin.address,
+              address2: t.address2?.trim() ? t.address2 : prevTin.address2,
+              defaultAccountTitle: t.defaultAccountTitle?.trim()
+                ? t.defaultAccountTitle
+                : prevTin.defaultAccountTitle,
+              defaultPayeeClassification: nextClass,
+            });
           });
           return Array.from(map.values());
         });

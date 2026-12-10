@@ -609,7 +609,8 @@ function parseWorksheetFullMatrix(
 
 export async function importFilingXlsxWorkbook(
   file: File,
-  fallbackMode: LedgerMode
+  fallbackMode: LedgerMode,
+  existingTins?: TinRecord[]
 ): Promise<ImportedWorkbookResult> {
   if (file.size > MAX_XLSX_IMPORT_BYTES) {
     throw new Error('Excel file exceeds the 25 MB import limit.');
@@ -710,7 +711,8 @@ export async function importFilingXlsxWorkbook(
     const sheetXml = getEntryText(sheet.path);
     if (!sheetXml) continue;
     const matrix = parseWorksheetFullMatrix(sheetXml, sharedStrings, dateStyleIndices);
-    const parsed = importFilingMatrix(matrix, fallbackMode, sheet.name);
+    const knownForSheet = [...Array.from(tinMap.values()), ...(existingTins ?? [])];
+    const parsed = importFilingMatrix(matrix, fallbackMode, sheet.name, knownForSheet);
     if (parsed.rows.length === 0) continue;
 
     autoFixedCount += parsed.autoFixedCount;
@@ -721,7 +723,33 @@ export async function importFilingXlsxWorkbook(
       purchasesRows.push(...parsed.rows);
     }
     parsed.extractedTins.forEach((tinRec) => {
-      tinMap.set(tinRec.digits, tinRec);
+      const prev = tinMap.get(tinRec.digits);
+      if (!prev) {
+        tinMap.set(tinRec.digits, tinRec);
+        return;
+      }
+      const nextClass =
+        tinRec.defaultPayeeClassification === 'INDIVIDUAL' ||
+        tinRec.defaultPayeeClassification === 'CORP'
+          ? tinRec.defaultPayeeClassification
+          : prev.defaultPayeeClassification === 'INDIVIDUAL' ||
+            prev.defaultPayeeClassification === 'CORP'
+          ? prev.defaultPayeeClassification
+          : tinRec.defaultPayeeClassification ?? prev.defaultPayeeClassification;
+      tinMap.set(tinRec.digits, {
+        ...prev,
+        ...tinRec,
+        payor: tinRec.payor?.trim() ? tinRec.payor : prev.payor,
+        branchTradeName: tinRec.branchTradeName?.trim()
+          ? tinRec.branchTradeName
+          : prev.branchTradeName,
+        address: tinRec.address?.trim() ? tinRec.address : prev.address,
+        address2: tinRec.address2?.trim() ? tinRec.address2 : prev.address2,
+        defaultAccountTitle: tinRec.defaultAccountTitle?.trim()
+          ? tinRec.defaultAccountTitle
+          : prev.defaultAccountTitle,
+        defaultPayeeClassification: nextClass,
+      });
     });
     sheetSummaries.push({
       sheetName: sheet.name,

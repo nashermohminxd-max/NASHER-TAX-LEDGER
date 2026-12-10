@@ -83,6 +83,7 @@ import {
   safeSaveJson,
   seedEmptyClientWorkspace,
   slugifyClientName,
+  stripLegacyDefaultAccountTitles,
 } from '@/utils/clientStorage';
 import { extractYearFromDate, formatTin, isValidTinDigits, normalizeTinDigits } from '@/utils/taxEngine';
 import { buildConsolidatedFilingXlsxBlob } from '@/utils/xlsxExport';
@@ -152,7 +153,7 @@ function parseWorkspacePrefs(raw: unknown): ClientWorkspacePrefs | undefined {
     const titles = obj.accountTitles
       .map((t) => stripControlChars(String(t)).toUpperCase())
       .filter(Boolean);
-    if (titles.length > 0) prefs.accountTitles = Array.from(new Set(titles));
+    prefs.accountTitles = stripLegacyDefaultAccountTitles(Array.from(new Set(titles)));
   }
   if (typeof obj.autoCalcEnabled === 'boolean') {
     prefs.autoCalcEnabled = obj.autoCalcEnabled;
@@ -327,7 +328,11 @@ function mapTinFromDb(row: Record<string, unknown>): TinRecord {
     defaultCategory: (row.default_category as TinRecord['defaultCategory']) || 'GOODS',
     defaultTaxStatus: row.default_tax_status === 'NON_VAT' ? 'NON_VAT' : 'VATABLE',
     defaultPayeeClassification:
-      (row.default_payee_classification as TinRecord['defaultPayeeClassification']) || 'CORP',
+      row.default_payee_classification === 'INDIVIDUAL' ||
+      row.default_payee_classification === 'CORP' ||
+      row.default_payee_classification === 'N/A'
+        ? row.default_payee_classification
+        : 'N/A',
     defaultSupportingDocs: row.default_supporting_docs ? String(row.default_supporting_docs) : '',
     defaultAccountTitle: String(row.default_account_title ?? ''),
     defaultWithholdingAgent: row.default_withholding_agent === 'NO' ? 'NO' : 'YES',
@@ -1403,9 +1408,11 @@ export async function loadClientLedgerBundle(clientId: string): Promise<ClientLe
       ? savedYearRaw
       : String(Math.max(2026, new Date().getFullYear()));
   const accountTitles =
-    prefs?.accountTitles && prefs.accountTitles.length > 0
+    prefs?.accountTitles !== undefined
       ? prefs.accountTitles
-      : safeLoadJson<string[]>(keys.ACCOUNT_TITLES, DEFAULT_ACCOUNT_TITLES);
+      : stripLegacyDefaultAccountTitles(
+          safeLoadJson<string[]>(keys.ACCOUNT_TITLES, DEFAULT_ACCOUNT_TITLES)
+        );
   const customYears = (
     prefs?.customYears ?? safeLoadJson<string[]>(`${clientId}_custom_years_v1`, [])
   ).filter((y) => y !== '2045' && y !== '5556');
@@ -1464,7 +1471,29 @@ export async function upsertTinRecordsFromRows(params: {
   rows.forEach((r) => {
     const digits = normalizeTinDigits(r.tin);
     if (!isValidTinDigits(digits) || !r.payor?.trim()) return;
-    byDigits.set(digits, r);
+    const prev = byDigits.get(digits);
+    if (!prev) {
+      byDigits.set(digits, r);
+      return;
+    }
+    const nextClass =
+      r.payeeClassification === 'INDIVIDUAL' || r.payeeClassification === 'CORP'
+        ? r.payeeClassification
+        : prev.payeeClassification ?? r.payeeClassification;
+    byDigits.set(digits, {
+      ...prev,
+      ...r,
+      payor: r.payor?.trim() ? r.payor : prev.payor,
+      branchTradeName: r.branchTradeName?.trim() ? r.branchTradeName : prev.branchTradeName,
+      address: r.address?.trim() ? r.address : prev.address,
+      address2: r.address2?.trim() ? r.address2 : prev.address2,
+      supportingDocs: r.supportingDocs?.trim() ? r.supportingDocs : prev.supportingDocs,
+      accountTitle: r.accountTitle?.trim() ? r.accountTitle : prev.accountTitle,
+      payeeClassification: nextClass,
+      withholdingAgent: r.withholdingAgent ?? prev.withholdingAgent,
+      privateOrGovt: r.privateOrGovt ?? prev.privateOrGovt,
+      grossOfVat: (r.grossOfVat ?? 0) > 0 ? r.grossOfVat : prev.grossOfVat,
+    });
   });
   if (byDigits.size === 0) return;
 
@@ -1479,23 +1508,37 @@ export async function upsertTinRecordsFromRows(params: {
     const map = new Map(existing.map((rec) => [rec.digits, rec]));
     byDigits.forEach((row, digits) => {
       const prev = map.get(digits);
+      const nextClass =
+        row.payeeClassification === 'INDIVIDUAL' || row.payeeClassification === 'CORP'
+          ? row.payeeClassification
+          : row.entryKind === 'EXPENSE'
+          ? row.payeeClassification ?? prev?.defaultPayeeClassification ?? 'N/A'
+          : prev?.defaultPayeeClassification ?? 'N/A';
+
       map.set(digits, {
         id: prev?.id ?? toUuidLikeId(),
         tin: formatTin(digits) || row.tin,
         digits,
-        payor: row.payor.trim().toUpperCase(),
-        branchTradeName: (row.branchTradeName ?? '').trim().toUpperCase(),
-        address: (row.address ?? '').trim().toUpperCase(),
-        address2: (row.address2 ?? '').trim().toUpperCase(),
-        defaultPrivateOrGovt: row.privateOrGovt ?? 'PRIVATE',
-        defaultCategory: row.category ?? 'GOODS',
+        payor: row.payor.trim().toUpperCase() || prev?.payor || '',
+        branchTradeName:
+          (row.branchTradeName ?? '').trim().toUpperCase() || prev?.branchTradeName || '',
+        address: (row.address ?? '').trim().toUpperCase() || prev?.address || '',
+        address2: (row.address2 ?? '').trim().toUpperCase() || prev?.address2 || '',
+        defaultPrivateOrGovt:
+          row.entryKind === 'SALES' || !prev
+            ? row.privateOrGovt ?? 'PRIVATE'
+            : prev.defaultPrivateOrGovt ?? 'PRIVATE',
+        defaultCategory: row.category ?? prev?.defaultCategory ?? 'GOODS',
         defaultTaxStatus: (row.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT',
-        defaultPayeeClassification: row.payeeClassification ?? prev?.defaultPayeeClassification ?? 'CORP',
+        defaultPayeeClassification: nextClass,
         defaultSupportingDocs:
           (row.supportingDocs ?? '').trim().toUpperCase() || prev?.defaultSupportingDocs || '',
         defaultAccountTitle:
           (row.accountTitle ?? '').trim().toUpperCase() || prev?.defaultAccountTitle || '',
-        defaultWithholdingAgent: row.withholdingAgent ?? prev?.defaultWithholdingAgent ?? 'YES',
+        defaultWithholdingAgent:
+          row.entryKind === 'EXPENSE' || !prev
+            ? row.withholdingAgent ?? prev?.defaultWithholdingAgent ?? 'YES'
+            : prev.defaultWithholdingAgent ?? 'YES',
         createdAt: prev?.createdAt ?? now,
         updatedAt: now,
       });
@@ -1504,22 +1547,77 @@ export async function upsertTinRecordsFromRows(params: {
     return;
   }
 
-  const payload = Array.from(byDigits.entries()).map(([digits, row]) => ({
-    client_directory_id: clientId,
-    tin: formatTin(digits) || row.tin,
-    digits,
-    payor: stripControlChars(row.payor).toUpperCase().slice(0, 250),
-    branch_trade_name: stripControlChars(row.branchTradeName ?? '').toUpperCase().slice(0, 200),
-    address: stripControlChars(row.address ?? '').toUpperCase().slice(0, 300),
-    address2: stripControlChars(row.address2 ?? '').toUpperCase().slice(0, 300),
-    default_private_or_govt: row.privateOrGovt === 'GOVT' ? 'GOVT' : 'PRIVATE',
-    default_category: row.category ?? 'GOODS',
-    default_tax_status: (row.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT',
-    default_payee_classification: row.payeeClassification ?? 'CORP',
-    default_supporting_docs: stripControlChars(row.supportingDocs ?? '').toUpperCase().slice(0, 120),
-    default_account_title: stripControlChars(row.accountTitle ?? '').toUpperCase().slice(0, 150),
-    default_withholding_agent: row.withholdingAgent === 'NO' ? 'NO' : 'YES',
-  }));
+  let existingByDigits = new Map<string, TinRecord>();
+  try {
+    const { data: existingRows } = await supabase
+      .from('tin_directory')
+      .select('*')
+      .eq('client_directory_id', clientId)
+      .in('digits', Array.from(byDigits.keys()));
+    if (Array.isArray(existingRows)) {
+      existingByDigits = new Map(
+        existingRows.map((raw) => {
+          const rec = mapTinFromDb(raw as Record<string, unknown>);
+          return [rec.digits, rec];
+        })
+      );
+    }
+  } catch {
+    // non-fatal
+  }
+
+  const payload = Array.from(byDigits.entries()).map(([digits, row]) => {
+    const prev = existingByDigits.get(digits);
+    const nextClass =
+      row.payeeClassification === 'INDIVIDUAL' || row.payeeClassification === 'CORP'
+        ? row.payeeClassification
+        : row.entryKind === 'EXPENSE'
+        ? row.payeeClassification ?? prev?.defaultPayeeClassification ?? 'N/A'
+        : prev?.defaultPayeeClassification ?? 'N/A';
+
+    return {
+      client_directory_id: clientId,
+      tin: formatTin(digits) || row.tin,
+      digits,
+      payor:
+        stripControlChars(row.payor).toUpperCase().slice(0, 250) || prev?.payor || '',
+      branch_trade_name:
+        stripControlChars(row.branchTradeName ?? '').toUpperCase().slice(0, 200) ||
+        prev?.branchTradeName ||
+        '',
+      address:
+        stripControlChars(row.address ?? '').toUpperCase().slice(0, 300) || prev?.address || '',
+      address2:
+        stripControlChars(row.address2 ?? '').toUpperCase().slice(0, 300) || prev?.address2 || '',
+      default_private_or_govt:
+        row.entryKind === 'SALES' || !prev
+          ? row.privateOrGovt === 'GOVT'
+            ? 'GOVT'
+            : 'PRIVATE'
+          : prev.defaultPrivateOrGovt === 'GOVT'
+          ? 'GOVT'
+          : 'PRIVATE',
+      default_category: row.category ?? prev?.defaultCategory ?? 'GOODS',
+      default_tax_status: (row.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT',
+      default_payee_classification: nextClass,
+      default_supporting_docs:
+        stripControlChars(row.supportingDocs ?? '').toUpperCase().slice(0, 120) ||
+        prev?.defaultSupportingDocs ||
+        '',
+      default_account_title:
+        stripControlChars(row.accountTitle ?? '').toUpperCase().slice(0, 150) ||
+        prev?.defaultAccountTitle ||
+        '',
+      default_withholding_agent:
+        row.entryKind === 'EXPENSE' || !prev
+          ? (row.withholdingAgent ?? prev?.defaultWithholdingAgent) === 'NO'
+            ? 'NO'
+            : 'YES'
+          : prev.defaultWithholdingAgent === 'NO'
+          ? 'NO'
+          : 'YES',
+    };
+  });
 
   const { error } = await supabase
     .from('tin_directory')

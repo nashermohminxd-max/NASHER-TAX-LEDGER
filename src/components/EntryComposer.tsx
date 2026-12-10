@@ -72,7 +72,7 @@ function sanitizeAndFormatAmountInput(raw: string): string {
   return `${isNeg ? '-' : ''}${groupedInt}${fracPart !== null ? `.${fracPart}` : ''}`;
 }
 
-import { DEFAULT_ACCOUNT_TITLES, safeLoadJson, safeSaveJson } from '../utils/clientStorage';
+import { safeLoadJson, safeSaveJson } from '../utils/clientStorage';
 
 const SUPPORTING_DOCS_CHOICES_KEY = 'ph_taxledger_supporting_doc_choices_v1';
 
@@ -631,6 +631,31 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     };
   };
 
+  const tinDigitsMatch = (
+    candidateDigits: string,
+    queryDigits: string
+  ): 'EXACT' | 'BRANCH' | null => {
+    if (!candidateDigits || !queryDigits) return null;
+    if (candidateDigits === queryDigits) return 'EXACT';
+    if (
+      queryDigits.length === 9 &&
+      candidateDigits.length === 12 &&
+      candidateDigits.endsWith('000') &&
+      candidateDigits.slice(0, 9) === queryDigits
+    ) {
+      return 'BRANCH';
+    }
+    if (
+      queryDigits.length === 12 &&
+      queryDigits.endsWith('000') &&
+      candidateDigits.length === 9 &&
+      queryDigits.slice(0, 9) === candidateDigits
+    ) {
+      return 'BRANCH';
+    }
+    return null;
+  };
+
   const findMatchingTinRecord = (digits: string): {
     payor: string;
     branchTradeName: string;
@@ -638,76 +663,116 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     address2?: string;
     privateOrGovt?: EntityType;
     withholdingAgent?: YesNo;
+    payeeClassification?: PayeeClassification;
   } | undefined => {
     if (!isValidTinDigits(digits)) return undefined;
 
-    // 1. Check synced TIN directory first (most recently updated match)
-    if (tinDirectory.length > 0) {
-      const sortedTins = [...tinDirectory]
-        .filter((t) => Boolean(t.payor?.trim()))
-        .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
-      const exactTin = sortedTins.find((t) => (t.digits || normalizeTinDigits(t.tin)) === digits);
-      const branchMatchTin =
-        exactTin ??
-        (digits.length === 9
-          ? sortedTins.find((t) => {
-              const td = t.digits || normalizeTinDigits(t.tin);
-              return td.length === 12 && td.endsWith('000') && td.slice(0, 9) === digits;
-            })
-          : undefined);
-      if (branchMatchTin) {
-        return {
-          payor: branchMatchTin.payor || '',
-          branchTradeName: branchMatchTin.branchTradeName || '',
-          address: branchMatchTin.address || '',
-          address2: branchMatchTin.address2 || '',
-          privateOrGovt: branchMatchTin.defaultPrivateOrGovt,
-          withholdingAgent: branchMatchTin.defaultWithholdingAgent,
-        };
-      }
+    const sortedTins = [...tinDirectory]
+      .filter((t) => Boolean(t.payor?.trim()))
+      .sort((a, b) =>
+        (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+      );
+
+    const tinMatch =
+      sortedTins.find((t) => tinDigitsMatch(t.digits || normalizeTinDigits(t.tin), digits) === 'EXACT') ??
+      sortedTins.find((t) => tinDigitsMatch(t.digits || normalizeTinDigits(t.tin), digits) === 'BRANCH');
+
+    const sortedKnown = [...knownRows]
+      .filter((r) => Boolean(r.payor?.trim()))
+      .sort((a, b) =>
+        (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+      );
+
+    const knownMatch =
+      sortedKnown.find((r) => tinDigitsMatch(normalizeTinDigits(r.tin), digits) === 'EXACT') ??
+      sortedKnown.find((r) => tinDigitsMatch(normalizeTinDigits(r.tin), digits) === 'BRANCH');
+
+    if (!tinMatch && !knownMatch) return undefined;
+
+    const tinTime = tinMatch ? tinMatch.updatedAt || tinMatch.createdAt || '' : '';
+    const knownTime = knownMatch ? knownMatch.updatedAt || knownMatch.createdAt || '' : '';
+    const preferKnown = Boolean(knownMatch && (!tinMatch || knownTime >= tinTime));
+
+    const pickField = (knownVal?: string, tinVal?: string): string => {
+      const first = preferKnown ? knownVal : tinVal;
+      const second = preferKnown ? tinVal : knownVal;
+      return (first && first.trim()) ? first : (second || '');
+    };
+
+    let resolvedClassification: PayeeClassification | undefined;
+    if (knownMatch?.payeeClassification) {
+      resolvedClassification = knownMatch.payeeClassification;
+    } else if (
+      tinMatch?.defaultPayeeClassification === 'INDIVIDUAL' ||
+      tinMatch?.defaultPayeeClassification === 'CORP'
+    ) {
+      resolvedClassification = tinMatch.defaultPayeeClassification;
     }
 
-    // 2. Fallback to known ledger rows
-    if (knownRows.length === 0) return undefined;
-    const candidates = knownRows.filter((r) => Boolean(r.payor?.trim()));
-    const sorted = [...candidates].sort((a, b) =>
-      (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
-    );
-    const exact = sorted.find((r) => normalizeTinDigits(r.tin) === digits);
-    if (exact) return exact;
-    if (digits.length === 9) {
-      return sorted.find((r) => {
-        const rd = normalizeTinDigits(r.tin);
-        return rd.length === 12 && rd.endsWith('000') && rd.slice(0, 9) === digits;
-      });
+    return {
+      payor: pickField(knownMatch?.payor, tinMatch?.payor),
+      branchTradeName: pickField(knownMatch?.branchTradeName, tinMatch?.branchTradeName),
+      address: pickField(knownMatch?.address, tinMatch?.address),
+      address2: pickField(knownMatch?.address2, tinMatch?.address2),
+      privateOrGovt: preferKnown
+        ? knownMatch?.privateOrGovt ?? tinMatch?.defaultPrivateOrGovt
+        : tinMatch?.defaultPrivateOrGovt ?? knownMatch?.privateOrGovt,
+      withholdingAgent: preferKnown
+        ? knownMatch?.withholdingAgent ?? tinMatch?.defaultWithholdingAgent
+        : tinMatch?.defaultWithholdingAgent ?? knownMatch?.withholdingAgent,
+      payeeClassification: resolvedClassification,
+    };
+  };
+
+  const clearTinAutofillFields = () => {
+    setPayor('');
+    setBranchTradeName('');
+    setAddress('');
+    setAddress2('');
+    if (mode === 'SALES') {
+      handleEntityTypeChange('PRIVATE');
+    } else {
+      setPayeeClassification('');
+      handleWithholdingAgentChange('YES');
     }
-    return undefined;
+    setTinAutofilled(false);
   };
 
   const handleTinChange = (rawVal: string) => {
     const formatted = formatTin(rawVal);
     setTin(formatted);
     const digits = normalizeTinDigits(formatted);
-    if (editingRow || !isValidTinDigits(digits)) {
+    if (editingRow) {
       setTinAutofilled(false);
+      return;
+    }
+    if (!isValidTinDigits(digits)) {
+      if (tinAutofilled) {
+        clearTinAutofillFields();
+      } else {
+        setTinAutofilled(false);
+      }
       return;
     }
     const matched = findMatchingTinRecord(digits);
     if (!matched) {
-      setTinAutofilled(false);
+      if (tinAutofilled) {
+        clearTinAutofillFields();
+      } else {
+        setTinAutofilled(false);
+      }
       return;
     }
     setPayor(matched.payor || '');
     setBranchTradeName(matched.branchTradeName || '');
     setAddress(matched.address || '');
     setAddress2(matched.address2 || '');
-    if (mode === 'SALES' && matched.privateOrGovt) {
-      handleEntityTypeChange(matched.privateOrGovt);
+    if (mode === 'SALES') {
+      handleEntityTypeChange(matched.privateOrGovt ?? 'PRIVATE');
     }
     if (mode === 'PURCHASES') {
-      if (matched.withholdingAgent) {
-        handleWithholdingAgentChange(matched.withholdingAgent);
-      }
+      handleWithholdingAgentChange(matched.withholdingAgent ?? 'YES');
+      setPayeeClassification(matched.payeeClassification ?? '');
     }
     setTinAutofilled(true);
   };
@@ -1499,10 +1564,16 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     if (mode === 'PURCHASES') {
       const docClean = supportingDocs.trim().toUpperCase();
       if (docClean) addSupportingDocChoice(docClean, false);
+      const newTitles: string[] = [];
       validLines.forEach((ln) => {
         const acct = ln.accountTitle.trim().toUpperCase();
-        if (acct) addAccountTitleToList(acct);
+        if (acct && !accountTitles.includes(acct) && !newTitles.includes(acct)) {
+          newTitles.push(acct);
+        }
       });
+      if (newTitles.length > 0) {
+        onUpdateAccountTitles([...accountTitles, ...newTitles]);
+      }
     }
 
     onSaveRows(newRows, editingRow?.id);
@@ -2330,7 +2401,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                                 <>
                                   {matches.length === 0 ? (
                                     <div className="px-3 py-2 text-[11px] leading-normal text-slate-500">
-                                      No matching account title in list.
+                                      {accountTitles.length === 0
+                                        ? 'List is empty. Type your account title above or click Manage List (0).'
+                                        : 'No matching account title in list.'}
                                     </div>
                                   ) : (
                                     matches.map((title) => (
@@ -2752,21 +2825,12 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                   <label className="text-xs font-medium text-slate-700">
                     Paste or Edit Full List (one per line or comma-separated)
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBulkAccountInput(DEFAULT_ACCOUNT_TITLES.join('\n'));
-                    }}
-                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 whitespace-nowrap cursor-pointer"
-                  >
-                    Load Defaults
-                  </button>
                 </div>
                 <textarea
                   rows={7}
                   value={bulkAccountInput}
                   onChange={(e) => setBulkAccountInput(e.target.value)}
-                  placeholder={'COST OF GOODS SOLD\nFUEL & OIL\nUTILITIES EXPENSE\nRENT EXPENSE'}
+                  placeholder={'ENTER ACCOUNT TITLES\nONE PER LINE'}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 uppercase font-mono leading-relaxed focus:border-blue-600 focus:outline-none"
                 />
                 <div className="mt-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">

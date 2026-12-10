@@ -59,6 +59,7 @@ import {
   loadClientWorkspace,
   safeLoadJson,
   slugifyClientName,
+  stripLegacyDefaultAccountTitles,
 } from '@/utils/clientStorage';
 import { FILING_MONTHS, formatTin, normalizeTinDigits } from '@/utils/taxEngine';
 
@@ -325,7 +326,11 @@ function mapTinDoc(id: string, data: DocumentData): TinRecord {
     defaultCategory: (data.defaultCategory as TinRecord['defaultCategory']) || 'GOODS',
     defaultTaxStatus: data.defaultTaxStatus === 'NON_VAT' ? 'NON_VAT' : 'VATABLE',
     defaultPayeeClassification:
-      (data.defaultPayeeClassification as TinRecord['defaultPayeeClassification']) || 'CORP',
+      data.defaultPayeeClassification === 'INDIVIDUAL' ||
+      data.defaultPayeeClassification === 'CORP' ||
+      data.defaultPayeeClassification === 'N/A'
+        ? data.defaultPayeeClassification
+        : 'N/A',
     defaultAccountTitle: String(data.defaultAccountTitle ?? ''),
     defaultWithholdingAgent: data.defaultWithholdingAgent === 'NO' ? 'NO' : 'YES',
     createdAt: toIsoString(data.createdAt),
@@ -1402,7 +1407,7 @@ async function migrateLocalClientRecordsToCloud(
     taxClassification: meta.taxClassification === 'NON_VAT' ? 'NON_VAT' : 'VAT',
     storageQuotaBytes: Math.max(0, Math.round(Number(meta.storageQuotaBytes ?? DEFAULT_QUOTA_BYTES))),
     assignedEmail: '',
-    accountTitles: (ws.accountTitles.length ? ws.accountTitles : DEFAULT_ACCOUNT_TITLES)
+    accountTitles: stripLegacyDefaultAccountTitles(ws.accountTitles)
       .slice(0, 200)
       .map((t) => clampStr(t, 150))
       .filter(Boolean),
@@ -2075,10 +2080,9 @@ export async function loadClientLedgerBundleCloud(
       purchasesRows: allEntries.filter((r) => r.entryKind === 'PURCHASES'),
       expenseRows: allEntries.filter((r) => r.entryKind === 'EXPENSE' || r.entryKind === 'PURCHASES'),
       tinDirectory: tins,
-      accountTitles:
-        Array.isArray(dirData.accountTitles) && dirData.accountTitles.length > 0
-          ? dirData.accountTitles.map((s: unknown) => String(s))
-          : DEFAULT_ACCOUNT_TITLES,
+      accountTitles: Array.isArray(dirData.accountTitles)
+        ? stripLegacyDefaultAccountTitles(dirData.accountTitles.map((s: unknown) => String(s)))
+        : DEFAULT_ACCOUNT_TITLES,
       monthCover: String(dirData.monthCover || DEFAULT_MONTH_COVER),
       yearCover: String(dirData.yearCover || DEFAULT_YEAR_COVER),
       customYears: Array.isArray(dirData.customYears)
@@ -2122,10 +2126,9 @@ export function subscribeClientLedgerBundleCloud(
       purchasesRows: allEntries.filter((r) => r.entryKind === 'PURCHASES'),
       expenseRows: allEntries.filter((r) => r.entryKind === 'EXPENSE' || r.entryKind === 'PURCHASES'),
       tinDirectory: tins,
-      accountTitles:
-        Array.isArray(dirData.accountTitles) && dirData.accountTitles.length > 0
-          ? dirData.accountTitles.map((s: unknown) => String(s))
-          : DEFAULT_ACCOUNT_TITLES,
+      accountTitles: Array.isArray(dirData.accountTitles)
+        ? stripLegacyDefaultAccountTitles(dirData.accountTitles.map((s: unknown) => String(s)))
+        : DEFAULT_ACCOUNT_TITLES,
       monthCover: String(dirData.monthCover || DEFAULT_MONTH_COVER),
       yearCover: String(dirData.yearCover || DEFAULT_YEAR_COVER),
       customYears: Array.isArray(dirData.customYears)
@@ -2312,35 +2315,116 @@ export async function upsertLedgerRowsCloud(params: {
     }
   }
 
-  const seenDigits = new Set<string>();
-  const tinPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/tinDirectory`;
+  const tinAggByDigits = new Map<
+    string,
+    {
+      tin: string;
+      digits: string;
+      payor: string;
+      branchTradeName: string;
+      address: string;
+      address2: string;
+      privateOrGovt?: LedgerRow['privateOrGovt'];
+      category: LedgerRow['category'];
+      grossOfVat: number | null;
+      payeeClassification?: LedgerRow['payeeClassification'];
+      accountTitle: string;
+      withholdingAgent?: LedgerRow['withholdingAgent'];
+    }
+  >();
+
   for (const r of normalizedRows) {
     const digits = normalizeTinDigits(r.tin);
-    if (!digits || digits.length < 9 || seenDigits.has(digits) || !r.payor.trim()) continue;
-    seenDigits.add(digits);
-    const tinId = sanitizeDocId(digits, 'tin');
-    const tinRef = doc(db, tinPath, tinId);
+    if (!digits || digits.length < 9 || !r.payor.trim()) continue;
+    const prev = tinAggByDigits.get(digits);
+    const nextClass =
+      r.payeeClassification === 'INDIVIDUAL' || r.payeeClassification === 'CORP'
+        ? r.payeeClassification
+        : prev?.payeeClassification ?? r.payeeClassification;
+    tinAggByDigits.set(digits, {
+      tin: clampStr(formatTin(digits) || r.tin, 32),
+      digits: clampStr(digits, 24),
+      payor: clampStr(r.payor, 250) || prev?.payor || '',
+      branchTradeName: clampStr(r.branchTradeName ?? '', 200) || prev?.branchTradeName || '',
+      address: clampStr(r.address ?? '', 300) || prev?.address || '',
+      address2: clampStr(r.address2 ?? '', 300) || prev?.address2 || '',
+      privateOrGovt: r.privateOrGovt ?? prev?.privateOrGovt,
+      category: r.category || prev?.category || 'GOODS',
+      grossOfVat: (r.grossOfVat ?? 0) > 0 ? r.grossOfVat : prev?.grossOfVat ?? r.grossOfVat,
+      payeeClassification: nextClass,
+      accountTitle: clampStr(r.accountTitle ?? '', 150) || prev?.accountTitle || '',
+      withholdingAgent: r.withholdingAgent ?? prev?.withholdingAgent,
+    });
+  }
+
+  const tinPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanClientId}/tinDirectory`;
+  const tinEntries = Array.from(tinAggByDigits.entries());
+  for (let i = 0; i < tinEntries.length; i += 400) {
+    const chunk = tinEntries.slice(i, i + 400);
+    const refs = chunk.map(([digits]) => {
+      const tinId = sanitizeDocId(digits, 'tin');
+      return { tinId, ref: doc(db, tinPath, tinId) };
+    });
+    let snaps;
     try {
-      const snap = await getDoc(tinRef);
+      snaps = await Promise.all(refs.map((item) => getDoc(item.ref)));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, tinPath);
+      continue;
+    }
+
+    const batch = writeBatch(db);
+    for (let idx = 0; idx < chunk.length; idx++) {
+      const [, merged] = chunk[idx];
+      const { ref } = refs[idx];
+      const snap = snaps[idx];
+      const existingData = snap.exists() ? snap.data() : undefined;
+
+      const resolvedClassification =
+        merged.payeeClassification === 'INDIVIDUAL' || merged.payeeClassification === 'CORP'
+          ? merged.payeeClassification
+          : params.entryKind === 'EXPENSE'
+          ? safePayeeClass(merged.payeeClassification ?? existingData?.defaultPayeeClassification)
+          : existingData
+          ? safePayeeClass(existingData.defaultPayeeClassification)
+          : 'N/A';
+
       const fields = {
-        tin: clampStr(r.tin, 32),
-        digits: clampStr(digits, 24),
-        payor: clampStr(r.payor, 250),
-        branchTradeName: clampStr(r.branchTradeName ?? '', 200),
-        address: clampStr(r.address ?? '', 300),
-        address2: clampStr(r.address2 ?? '', 300),
-        defaultPrivateOrGovt: r.privateOrGovt === 'GOVT' ? 'GOVT' : 'PRIVATE',
-        defaultCategory: r.category || 'GOODS',
-        defaultTaxStatus: (r.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT',
-        defaultPayeeClassification: r.payeeClassification || 'CORP',
-        defaultAccountTitle: clampStr(r.accountTitle ?? '', 150),
-        defaultWithholdingAgent: r.withholdingAgent === 'NO' ? 'NO' : 'YES',
+        tin: merged.tin,
+        digits: merged.digits,
+        payor: merged.payor || clampStr(String(existingData?.payor ?? ''), 250),
+        branchTradeName:
+          merged.branchTradeName || clampStr(String(existingData?.branchTradeName ?? ''), 200),
+        address: merged.address || clampStr(String(existingData?.address ?? ''), 300),
+        address2: merged.address2 || clampStr(String(existingData?.address2 ?? ''), 300),
+        defaultPrivateOrGovt:
+          params.entryKind === 'SALES' || !existingData
+            ? merged.privateOrGovt === 'GOVT'
+              ? 'GOVT'
+              : 'PRIVATE'
+            : existingData.defaultPrivateOrGovt === 'GOVT'
+            ? 'GOVT'
+            : 'PRIVATE',
+        defaultCategory: safeCategory(merged.category || existingData?.defaultCategory),
+        defaultTaxStatus: (merged.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT',
+        defaultPayeeClassification: resolvedClassification,
+        defaultAccountTitle:
+          merged.accountTitle || clampStr(String(existingData?.defaultAccountTitle ?? ''), 150),
+        defaultWithholdingAgent:
+          params.entryKind === 'EXPENSE' || !existingData
+            ? merged.withholdingAgent === 'NO'
+              ? 'NO'
+              : 'YES'
+            : existingData.defaultWithholdingAgent === 'NO'
+            ? 'NO'
+            : 'YES',
         updatedAt: serverTimestamp(),
       };
+
       if (snap.exists()) {
-        await updateDoc(tinRef, fields);
+        batch.update(ref, fields);
       } else {
-        await setDoc(tinRef, {
+        batch.set(ref, {
           spaceId: session.spaceId,
           clientDirectoryId: cleanClientId,
           assignedEmail: clampStr(resolvedEmail, 160),
@@ -2349,8 +2433,12 @@ export async function upsertLedgerRowsCloud(params: {
           createdAt: serverTimestamp(),
         });
       }
+    }
+
+    try {
+      await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `${tinPath}/${tinId}`);
+      handleFirestoreError(err, OperationType.WRITE, tinPath);
     }
   }
 

@@ -13,6 +13,7 @@ import {
   deriveMonthFromDate,
   formatAccounting,
   formatTin,
+  isValidTinDigits,
   normalizeTinDigits,
   parseAmount,
   round2,
@@ -159,10 +160,58 @@ function isSummaryRowLabel(s: string): boolean {
   );
 }
 
+function isTinHeaderLabel(s: string): boolean {
+  if (!s) return false;
+  const clean = s.replace(/\./g, ' ').replace(/\s+/g, ' ').trim();
+  return (
+    clean === 'TIN' ||
+    clean === 'T I N' ||
+    clean === 'TIN NO' ||
+    clean === 'TIN #' ||
+    clean === 'TIN NUMBER' ||
+    clean === 'TAX ID' ||
+    clean.startsWith('TAX IDENTIFICATION') ||
+    ((clean.includes('PAYOR') ||
+      clean.includes('PAYEE') ||
+      clean.includes('SUPPLIER') ||
+      clean.includes('VENDOR') ||
+      clean.includes('CUSTOMER') ||
+      clean.includes('TAXPAYER')) &&
+      /\bTIN\b/.test(clean)) ||
+    /^TIN\b/.test(clean)
+  );
+}
+
+function importTinDigitsMatch(
+  candidateDigits: string,
+  queryDigits: string
+): 'EXACT' | 'BRANCH' | null {
+  if (!candidateDigits || !queryDigits) return null;
+  if (candidateDigits === queryDigits) return 'EXACT';
+  if (
+    queryDigits.length === 9 &&
+    candidateDigits.length === 12 &&
+    candidateDigits.endsWith('000') &&
+    candidateDigits.slice(0, 9) === queryDigits
+  ) {
+    return 'BRANCH';
+  }
+  if (
+    queryDigits.length === 12 &&
+    queryDigits.endsWith('000') &&
+    candidateDigits.length === 9 &&
+    queryDigits.slice(0, 9) === candidateDigits
+  ) {
+    return 'BRANCH';
+  }
+  return null;
+}
+
 export function importFilingMatrix(
   matrix: string[][],
   fallbackMode: LedgerMode,
-  sheetNameHint?: string
+  sheetNameHint?: string,
+  existingTins?: TinRecord[]
 ): ImportedLedgerResult {
   if (matrix.length === 0) {
     return { detectedMode: null, rows: [], extractedTins: [], autoFixedCount: 0 };
@@ -213,7 +262,7 @@ export function importFilingMatrix(
         c === 'PAYOR' ||
         c.includes('PAYEE') ||
         c.includes('SUPPLIER') ||
-        c === 'TIN' ||
+        isTinHeaderLabel(c) ||
         c.includes('PARTICULAR')
     );
 
@@ -398,7 +447,7 @@ export function importFilingMatrix(
         branch: findCol((h, p1) => h.includes('BRANCH') || h.includes('TRADE NAME') || p1.includes('BRANCH'), 2),
         payor: findCol((h, p1) => h.includes('PAYEE') || h.includes('SUPPLIER') || h === 'PAYOR' || p1.includes('PAYEE'), 3),
         classification: findCol((h, p1) => h.includes('CLASSIFICATION') || p1.includes('CLASSIFICATION'), 4),
-        tin: findCol((h, p1) => h === 'TIN' || p1 === 'TIN', 5),
+        tin: findCol((h, p1) => isTinHeaderLabel(h) || isTinHeaderLabel(p1), 5),
         address: pAddr1,
         address2: pAddr2,
         supportingDocs: findCol((h, p1) => h.includes('SUPPORTING') || p1.includes('SUPPORTING'), 8),
@@ -444,7 +493,7 @@ export function importFilingMatrix(
         branch: findCol((h, p1) => h.includes('BRANCH') || h.includes('TRADE NAME') || p1.includes('BRANCH'), 2),
         payor: findCol((h, p1) => h === 'PAYOR' || p1 === 'PAYOR' || h.includes('SUPPLIER') || h.includes('PAYEE'), 3),
         classification: -1,
-        tin: findCol((h, p1) => h === 'TIN' || p1 === 'TIN', 4),
+        tin: findCol((h, p1) => isTinHeaderLabel(h) || isTinHeaderLabel(p1), 4),
         address: sAddr1,
         address2: sAddr2,
         supportingDocs: -1,
@@ -488,8 +537,89 @@ export function importFilingMatrix(
   const startRow = headerRowIdx >= 0 ? headerRowIdx + (nextIsSubheader ? 2 : 1) : 0;
   const importedRows: LedgerRow[] = [];
   const tinMap = new Map<string, TinRecord>();
+  const explicitClassByDigits = new Map<string, PayeeClassification>();
   const now = new Date().toISOString();
   let autoFixedCount = 0;
+
+  const existingTinList = (existingTins ?? []).filter((t) =>
+    Boolean((t.digits || normalizeTinDigits(t.tin)) && t.payor?.trim())
+  );
+
+  const findTinMatchForImport = (
+    digits: string
+  ): { record?: TinRecord; classification?: PayeeClassification } => {
+    if (!isValidTinDigits(digits)) return {};
+    const inFileValues = Array.from(tinMap.values());
+    const inFileMatch =
+      inFileValues.find((t) => importTinDigitsMatch(t.digits, digits) === 'EXACT') ??
+      inFileValues.find((t) => importTinDigitsMatch(t.digits, digits) === 'BRANCH');
+
+    const existingMatch =
+      existingTinList.find(
+        (t) => importTinDigitsMatch(t.digits || normalizeTinDigits(t.tin), digits) === 'EXACT'
+      ) ??
+      existingTinList.find(
+        (t) => importTinDigitsMatch(t.digits || normalizeTinDigits(t.tin), digits) === 'BRANCH'
+      );
+
+    let matchedClass: PayeeClassification | undefined;
+    for (const [k, cls] of explicitClassByDigits.entries()) {
+      if (importTinDigitsMatch(k, digits) === 'EXACT') {
+        matchedClass = cls;
+        break;
+      }
+    }
+    if (!matchedClass) {
+      for (const [k, cls] of explicitClassByDigits.entries()) {
+        if (importTinDigitsMatch(k, digits) === 'BRANCH') {
+          matchedClass = cls;
+          break;
+        }
+      }
+    }
+    if (
+      !matchedClass &&
+      (existingMatch?.defaultPayeeClassification === 'INDIVIDUAL' ||
+        existingMatch?.defaultPayeeClassification === 'CORP')
+    ) {
+      matchedClass = existingMatch.defaultPayeeClassification;
+    }
+
+    if (!inFileMatch && !existingMatch) {
+      return { classification: matchedClass };
+    }
+
+    const pickStr = (primary?: string, fallback?: string): string =>
+      primary && primary.trim() ? primary : fallback || '';
+
+    return {
+      record: {
+        id: inFileMatch?.id ?? existingMatch?.id ?? `tin-${digits}`,
+        tin: formatTin(digits),
+        digits,
+        payor: pickStr(inFileMatch?.payor, existingMatch?.payor),
+        branchTradeName: pickStr(inFileMatch?.branchTradeName, existingMatch?.branchTradeName),
+        address: pickStr(inFileMatch?.address, existingMatch?.address),
+        address2: pickStr(inFileMatch?.address2, existingMatch?.address2),
+        defaultPrivateOrGovt:
+          inFileMatch?.defaultPrivateOrGovt ?? existingMatch?.defaultPrivateOrGovt ?? 'PRIVATE',
+        defaultCategory:
+          inFileMatch?.defaultCategory ?? existingMatch?.defaultCategory ?? 'GOODS',
+        defaultTaxStatus:
+          inFileMatch?.defaultTaxStatus ?? existingMatch?.defaultTaxStatus ?? 'VATABLE',
+        defaultPayeeClassification: matchedClass,
+        defaultAccountTitle: pickStr(
+          inFileMatch?.defaultAccountTitle,
+          existingMatch?.defaultAccountTitle
+        ),
+        defaultWithholdingAgent:
+          inFileMatch?.defaultWithholdingAgent ?? existingMatch?.defaultWithholdingAgent,
+        createdAt: inFileMatch?.createdAt ?? existingMatch?.createdAt ?? now,
+        updatedAt: now,
+      },
+      classification: matchedClass,
+    };
+  };
 
   let lastHeader = {
     date: '',
@@ -649,17 +779,32 @@ export function importFilingMatrix(
     const month = (rawMonth || deriveMonthFromDate(date) || (hasOwnHeader ? '' : lastHeader.month))
       .toUpperCase()
       .slice(0, 24);
-    const branchTradeName = (rawBranch || (hasOwnHeader ? '' : lastHeader.branchTradeName))
+    const rawBranchResolved = (rawBranch || (hasOwnHeader ? '' : lastHeader.branchTradeName))
       .toUpperCase()
       .slice(0, 200);
-    const payor = (rawPayor || (hasOwnHeader ? '' : lastHeader.payor)).toUpperCase().slice(0, 250);
+    const rawPayorResolved = (rawPayor || (hasOwnHeader ? '' : lastHeader.payor))
+      .toUpperCase()
+      .slice(0, 250);
     const tin = formatTin(rawTin || (hasOwnHeader ? '' : lastHeader.tin)).slice(0, 32);
-    const address = (rawAddress || (hasOwnHeader ? '' : lastHeader.address)).toUpperCase().slice(0, 300);
-    const address2 = (rawAddress2 || (hasOwnHeader ? '' : lastHeader.address2))
+    const rawAddressResolved = (rawAddress || (hasOwnHeader ? '' : lastHeader.address))
+      .toUpperCase()
+      .slice(0, 300);
+    const rawAddress2Resolved = (rawAddress2 || (hasOwnHeader ? '' : lastHeader.address2))
       .toUpperCase()
       .slice(0, 300);
 
-    if (rawDate || rawPayor) {
+    const rowTinDigits = normalizeTinDigits(tin);
+    const matchedFromTin = rowTinDigits ? findTinMatchForImport(rowTinDigits) : {};
+    const matchedTinRec = matchedFromTin.record;
+
+    const payor = (rawPayorResolved || matchedTinRec?.payor || '').toUpperCase().slice(0, 250);
+    const branchTradeName = (rawBranchResolved || matchedTinRec?.branchTradeName || '')
+      .toUpperCase()
+      .slice(0, 200);
+    const address = (rawAddressResolved || matchedTinRec?.address || '').toUpperCase().slice(0, 300);
+    const address2 = (rawAddress2Resolved || matchedTinRec?.address2 || '').toUpperCase().slice(0, 300);
+
+    if (rawDate || payor) {
       lastHeader = { date, month, branchTradeName, payor, tin, address, address2 };
     }
 
@@ -672,15 +817,26 @@ export function importFilingMatrix(
         ? 'RENTAL'
         : 'GOODS';
 
-    const privateOrGovt: EntityType = rawPrivGovt === 'GOVT' ? 'GOVT' : 'PRIVATE';
+    const privateOrGovt: EntityType =
+      rawPrivGovt === 'GOVT'
+        ? 'GOVT'
+        : rawPrivGovt === 'PRIVATE'
+        ? 'PRIVATE'
+        : matchedTinRec?.defaultPrivateOrGovt ?? 'PRIVATE';
     const applyGovtVat5 = privateOrGovt === 'GOVT' && (wtVat5 ?? 0) > 0;
 
-    const payeeClassification: PayeeClassification | undefined = isPurchasesLayout
+    const explicitClassFromCell: PayeeClassification | undefined = isPurchasesLayout
       ? rawClass.includes('IND')
         ? 'INDIVIDUAL'
         : rawClass.includes('CORP')
         ? 'CORP'
-        : 'N/A'
+        : rawClass === 'N/A' || rawClass === 'NA'
+        ? 'N/A'
+        : undefined
+      : undefined;
+
+    const payeeClassification: PayeeClassification | undefined = isPurchasesLayout
+      ? explicitClassFromCell ?? matchedFromTin.classification
       : undefined;
 
     const withholdingAgent: YesNo | undefined = isPurchasesLayout
@@ -730,6 +886,46 @@ export function importFilingMatrix(
       createdAt: now,
       updatedAt: now,
     };
+
+    if (rowTinDigits && rowTinDigits.length >= 9) {
+      const effectiveClass = explicitClassFromCell ?? matchedFromTin.classification;
+      if (effectiveClass) {
+        explicitClassByDigits.set(rowTinDigits, effectiveClass);
+      }
+      if (payor) {
+        const prevTin = tinMap.get(rowTinDigits);
+        const taxStatus: TaxStatus = (grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT';
+        tinMap.set(rowTinDigits, {
+          id: prevTin?.id ?? `tin-${rowTinDigits}`,
+          tin: formatTin(rowTinDigits),
+          digits: rowTinDigits,
+          payor: payor || prevTin?.payor || '',
+          branchTradeName: branchTradeName || prevTin?.branchTradeName || '',
+          address: address || prevTin?.address || '',
+          address2: address2 || prevTin?.address2 || '',
+          defaultPrivateOrGovt:
+            !isPurchasesLayout
+              ? privateOrGovt
+              : prevTin?.defaultPrivateOrGovt ?? matchedTinRec?.defaultPrivateOrGovt ?? 'PRIVATE',
+          defaultCategory: category || prevTin?.defaultCategory || 'GOODS',
+          defaultTaxStatus: taxStatus,
+          defaultPayeeClassification:
+            effectiveClass ?? prevTin?.defaultPayeeClassification ?? 'N/A',
+          defaultAccountTitle:
+            (row.accountTitle && row.accountTitle.trim()) ||
+            prevTin?.defaultAccountTitle ||
+            matchedTinRec?.defaultAccountTitle ||
+            '',
+          defaultWithholdingAgent:
+            withholdingAgent ??
+            prevTin?.defaultWithholdingAgent ??
+            matchedTinRec?.defaultWithholdingAgent ??
+            'YES',
+          createdAt: prevTin?.createdAt ?? now,
+          updatedAt: now,
+        });
+      }
+    }
 
     importedRows.push(row);
   }
@@ -782,28 +978,6 @@ export function importFilingMatrix(
     if (fixedTotalThisRow || wasMathRepaired) {
       autoFixedCount += 1;
     }
-
-    const digits = normalizeTinDigits(row.tin);
-    if (digits && row.payor) {
-      const taxStatus: TaxStatus = (row.grossOfVat ?? 0) > 0 ? 'VATABLE' : 'NON_VAT';
-      tinMap.set(digits, {
-        id: `tin-${digits}`,
-        tin: formatTin(digits),
-        digits,
-        payor: row.payor,
-        branchTradeName: row.branchTradeName,
-        address: row.address,
-        address2: row.address2,
-        defaultPrivateOrGovt: row.privateOrGovt,
-        defaultCategory: row.category,
-        defaultTaxStatus: taxStatus,
-        defaultPayeeClassification: row.payeeClassification,
-        defaultAccountTitle: row.accountTitle,
-        defaultWithholdingAgent: row.withholdingAgent,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
   }
 
   return {
@@ -816,10 +990,11 @@ export function importFilingMatrix(
 
 export function importFilingCsv(
   csvText: string,
-  fallbackMode: LedgerMode
+  fallbackMode: LedgerMode,
+  existingTins?: TinRecord[]
 ): ImportedLedgerResult {
   const matrix = parseCsvMatrix(csvText);
-  return importFilingMatrix(matrix, fallbackMode);
+  return importFilingMatrix(matrix, fallbackMode, undefined, existingTins);
 }
 
 /**
