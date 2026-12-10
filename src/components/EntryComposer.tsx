@@ -30,7 +30,6 @@ import {
   extractYearFromDate,
   formatAccounting,
   formatDateSlash,
-  formatPlainInput,
   formatTin,
   getDefaultDateForCover,
   isFormulaExpression,
@@ -41,6 +40,37 @@ import {
   toIsoDateInput,
   type FilingMonth,
 } from '../utils/taxEngine';
+
+function formatPlainInput(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val) || round2(val) === 0) {
+    return '';
+  }
+  return round2(val).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function sanitizeAndFormatAmountInput(raw: string): string {
+  const noLetters = (raw || '').replace(/[^0-9.,=+\-*/()]/g, '');
+  if (!noLetters) return '';
+  if (isFormulaExpression(noLetters)) return noLetters;
+
+  const stripped = noLetters.replace(/,/g, '');
+  const isNeg = stripped.startsWith('-');
+  const unsigned = stripped.replace(/-/g, '');
+  if (!unsigned) return isNeg ? '-' : '';
+
+  const dotIdx = unsigned.indexOf('.');
+  let intPart = dotIdx >= 0 ? unsigned.slice(0, dotIdx) : unsigned;
+  const fracPart = dotIdx >= 0 ? unsigned.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2) : null;
+
+  if (intPart.length > 1) {
+    intPart = intPart.replace(/^0+(?=\d)/, '');
+  }
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${isNeg ? '-' : ''}${groupedInt}${fracPart !== null ? `.${fracPart}` : ''}`;
+}
 
 import { DEFAULT_ACCOUNT_TITLES, safeLoadJson, safeSaveJson } from '../utils/clientStorage';
 
@@ -755,25 +785,79 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     if (!isFormulaExpression(raw)) return false;
     const evaluated = evaluateFormulaExpression(raw);
     if (evaluated === null) return false;
-    applyValue(evaluated === 0 ? '0.00' : evaluated.toFixed(2));
+    applyValue(evaluated === 0 ? '' : formatPlainInput(evaluated));
     return true;
   };
 
-  const handleFormulaKeyDown = (
+  const applyAmountInputChange = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    applyFormatted: (formatted: string) => void
+  ) => {
+    const inputEl = e.currentTarget;
+    const raw = inputEl.value;
+    const selStart = inputEl.selectionStart;
+    const formatted = sanitizeAndFormatAmountInput(raw);
+
+    if (selStart !== null && document.activeElement === inputEl) {
+      const validBeforeCaret = raw
+        .slice(0, selStart)
+        .replace(/[^0-9.=+\-*/()]/g, '').length;
+      applyFormatted(formatted);
+      requestAnimationFrame(() => {
+        if (document.activeElement !== inputEl) return;
+        if (validBeforeCaret === 0) {
+          inputEl.setSelectionRange(0, 0);
+          return;
+        }
+        let count = 0;
+        let nextPos = formatted.length;
+        for (let i = 0; i < formatted.length; i++) {
+          if (formatted[i] !== ',') count += 1;
+          if (count >= validBeforeCaret) {
+            nextPos = i + 1;
+            break;
+          }
+        }
+        inputEl.setSelectionRange(nextPos, nextPos);
+      });
+      return;
+    }
+
+    applyFormatted(formatted);
+  };
+
+  const handleAmountKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     applyValue: (resolved: string) => void
   ) => {
     if (e.key === 'Enter' && isFormulaExpression(e.currentTarget.value)) {
       e.preventDefault();
       commitFormulaInput(e.currentTarget.value, applyValue);
+      return;
+    }
+    if (
+      e.key.length === 1 &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !/[0-9.,=+\-*/()]/.test(e.key)
+    ) {
+      e.preventDefault();
     }
   };
 
-  const handleFormulaBlur = (
+  const handleAmountBlur = (
     e: React.FocusEvent<HTMLInputElement>,
     applyValue: (resolved: string) => void
   ) => {
-    commitFormulaInput(e.currentTarget.value, applyValue);
+    const raw = e.currentTarget.value;
+    if (commitFormulaInput(raw, applyValue)) return;
+    if (!raw.trim()) return;
+    const parsed = parseAmount(raw);
+    const formatted = parsed !== null ? formatPlainInput(parsed) : '';
+    if (formatted !== raw) {
+      applyValue(formatted);
+    }
   };
 
   const handleRealAmountChange = (ln: SplitLineDraft, val: string) => {
@@ -831,7 +915,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     const grossVal = realAmt !== null ? round2(Math.max(0, realAmt - (nonVatAmt ?? 0))) : 0;
     updateLine(ln.key, {
       rawRealAmount: val,
-      rawAmount: grossVal > 0 ? grossVal.toFixed(2) : '',
+      rawAmount: grossVal > 0 ? formatPlainInput(grossVal) : '',
       grossOfVat: grossVal > 0 ? grossVal : null,
     });
   };
@@ -872,7 +956,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       updateLine(ln.key, {
         rawNonVat: val,
         nonVatExempt: nonVatAmt,
-        rawAmount: grossVal > 0 ? grossVal.toFixed(2) : '',
+        rawAmount: grossVal > 0 ? formatPlainInput(grossVal) : '',
         grossOfVat: grossVal > 0 ? grossVal : null,
       });
       return;
@@ -1238,7 +1322,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
         const expected = total > 0 ? round2(total - totalWht) : null;
         return {
           ...ln,
-          rawActual: expected !== null ? expected.toFixed(2) : '',
+          rawActual: expected !== null ? formatPlainInput(expected) : '',
         };
       })
     );
@@ -2314,9 +2398,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawRealAmount ?? ''}
-                          onChange={(e) => handleRealAmountChange(ln, e.target.value)}
-                          onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleRealAmountChange(ln, v))}
-                          onBlur={(e) => handleFormulaBlur(e, (v) => handleRealAmountChange(ln, v))}
+                          onChange={(e) => applyAmountInputChange(e, (v) => handleRealAmountChange(ln, v))}
+                          onKeyDown={(e) => handleAmountKeyDown(e, (v) => handleRealAmountChange(ln, v))}
+                          onBlur={(e) => handleAmountBlur(e, (v) => handleRealAmountChange(ln, v))}
                           placeholder="0.00"
                           className="h-10 sm:h-9 w-full rounded-lg border border-blue-300 bg-blue-50/40 px-2.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                         />
@@ -2335,9 +2419,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         spellCheck={false}
                         title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                         value={ln.rawNonVat}
-                        onChange={(e) => handleNonVatChange(ln, e.target.value)}
-                        onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleNonVatChange(ln, v))}
-                        onBlur={(e) => handleFormulaBlur(e, (v) => handleNonVatChange(ln, v))}
+                        onChange={(e) => applyAmountInputChange(e, (v) => handleNonVatChange(ln, v))}
+                        onKeyDown={(e) => handleAmountKeyDown(e, (v) => handleNonVatChange(ln, v))}
+                        onBlur={(e) => handleAmountBlur(e, (v) => handleNonVatChange(ln, v))}
                         placeholder="0.00"
                         className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                       />
@@ -2354,9 +2438,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                         spellCheck={false}
                         title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                         value={ln.rawAmount}
-                        onChange={(e) => handleGrossAmountChange(ln, e.target.value)}
-                        onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleGrossAmountChange(ln, v))}
-                        onBlur={(e) => handleFormulaBlur(e, (v) => handleGrossAmountChange(ln, v))}
+                        onChange={(e) => applyAmountInputChange(e, (v) => handleGrossAmountChange(ln, v))}
+                        onKeyDown={(e) => handleAmountKeyDown(e, (v) => handleGrossAmountChange(ln, v))}
+                        onBlur={(e) => handleAmountBlur(e, (v) => handleGrossAmountChange(ln, v))}
                         placeholder="0.00"
                         className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-right text-sm leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                       />
@@ -2378,9 +2462,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                             : 'Enter Net of VAT to backward-calculate Gross Amount, VAT (12%), and Total · Supports =5+5'
                         }
                         value={ln.rawNetOfVat ?? formatPlainInput(ln.netOfVat)}
-                        onChange={(e) => handleNetOfVatChange(ln, e.target.value)}
-                        onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleNetOfVatChange(ln, v))}
-                        onBlur={(e) => handleFormulaBlur(e, (v) => handleNetOfVatChange(ln, v))}
+                        onChange={(e) => applyAmountInputChange(e, (v) => handleNetOfVatChange(ln, v))}
+                        onKeyDown={(e) => handleAmountKeyDown(e, (v) => handleNetOfVatChange(ln, v))}
+                        onBlur={(e) => handleAmountBlur(e, (v) => handleNetOfVatChange(ln, v))}
                         placeholder="0.00"
                         className={`h-10 sm:h-9 w-full rounded-lg border bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 ${
                           ln.manualOverride || !autoCalcEnabled ? 'border-amber-300' : 'border-slate-300'
@@ -2404,9 +2488,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                             : 'Enter VAT (12%) or formula like =5+5 (press Enter or Tab to compute)'
                         }
                         value={ln.rawVat ?? formatPlainInput(ln.vat)}
-                        onChange={(e) => handleVatChange(ln, e.target.value)}
-                        onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleVatChange(ln, v))}
-                        onBlur={(e) => handleFormulaBlur(e, (v) => handleVatChange(ln, v))}
+                        onChange={(e) => applyAmountInputChange(e, (v) => handleVatChange(ln, v))}
+                        onKeyDown={(e) => handleAmountKeyDown(e, (v) => handleVatChange(ln, v))}
+                        onBlur={(e) => handleAmountBlur(e, (v) => handleVatChange(ln, v))}
                         placeholder="0.00"
                         className={`h-10 sm:h-9 w-full rounded-lg border bg-white px-2.5 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 ${
                           ln.manualOverride || !autoCalcEnabled ? 'border-amber-300' : 'border-slate-300'
@@ -2427,9 +2511,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawTotal ?? formatPlainInput(ln.total)}
-                          onChange={(e) => handleTotalChange(ln, e.target.value)}
-                          onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleTotalChange(ln, v))}
-                          onBlur={(e) => handleFormulaBlur(e, (v) => handleTotalChange(ln, v))}
+                          onChange={(e) => applyAmountInputChange(e, (v) => handleTotalChange(ln, v))}
+                          onKeyDown={(e) => handleAmountKeyDown(e, (v) => handleTotalChange(ln, v))}
+                          onBlur={(e) => handleAmountBlur(e, (v) => handleTotalChange(ln, v))}
                           placeholder="-"
                           className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono font-semibold"
                         />
@@ -2453,9 +2537,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                           spellCheck={false}
                           title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                           value={ln.rawEwt ?? formatPlainInput(getActiveEwtAmount(ln))}
-                          onChange={(e) => handleEwtChange(ln, e.target.value)}
-                          onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleEwtChange(ln, v))}
-                          onBlur={(e) => handleFormulaBlur(e, (v) => handleEwtChange(ln, v))}
+                          onChange={(e) => applyAmountInputChange(e, (v) => handleEwtChange(ln, v))}
+                          onKeyDown={(e) => handleAmountKeyDown(e, (v) => handleEwtChange(ln, v))}
+                          onBlur={(e) => handleAmountBlur(e, (v) => handleEwtChange(ln, v))}
                           placeholder="-"
                           className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono"
                         />
@@ -2493,9 +2577,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                               spellCheck={false}
                               title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                               value={ln.rawWtVat5 ?? formatPlainInput(ln.wtVat5)}
-                              onChange={(e) => handleWtVat5Change(ln, e.target.value)}
-                              onKeyDown={(e) => handleFormulaKeyDown(e, (v) => handleWtVat5Change(ln, v))}
-                              onBlur={(e) => handleFormulaBlur(e, (v) => handleWtVat5Change(ln, v))}
+                              onChange={(e) => applyAmountInputChange(e, (v) => handleWtVat5Change(ln, v))}
+                              onKeyDown={(e) => handleAmountKeyDown(e, (v) => handleWtVat5Change(ln, v))}
+                              onBlur={(e) => handleAmountBlur(e, (v) => handleWtVat5Change(ln, v))}
                               placeholder="-"
                               className="h-10 sm:h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-right text-xs leading-normal tabular-nums-mono"
                             />
@@ -2529,12 +2613,14 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                             spellCheck={false}
                             title="Enter amount or formula like =5+5 (press Enter or Tab to compute)"
                             value={ln.rawActual}
-                            onChange={(e) => updateLine(ln.key, { rawActual: e.target.value })}
+                            onChange={(e) =>
+                              applyAmountInputChange(e, (v) => updateLine(ln.key, { rawActual: v }))
+                            }
                             onKeyDown={(e) =>
-                              handleFormulaKeyDown(e, (v) => updateLine(ln.key, { rawActual: v }))
+                              handleAmountKeyDown(e, (v) => updateLine(ln.key, { rawActual: v }))
                             }
                             onBlur={(e) =>
-                              handleFormulaBlur(e, (v) => updateLine(ln.key, { rawActual: v }))
+                              handleAmountBlur(e, (v) => updateLine(ln.key, { rawActual: v }))
                             }
                             placeholder="Leave blank if uncollected"
                             className="h-10 sm:h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-right text-xs leading-normal tabular-nums-mono font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
@@ -2580,7 +2666,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             <button
               type="button"
               onClick={() => handleSubmit()}
-              className="inline-flex h-11 sm:h-9 w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex h-11 sm:h-9 w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white transition-all hover:bg-slate-800 focus:outline-none focus:bg-blue-700 focus:ring-4 focus:ring-blue-500/50 focus:ring-offset-2 focus:ring-offset-white focus-visible:bg-blue-700 focus-visible:ring-4 focus-visible:ring-blue-500/60 focus-visible:ring-offset-2 active:scale-[0.98] active:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
               <span>
