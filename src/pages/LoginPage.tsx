@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -33,6 +33,7 @@ export const LoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const passwordInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!rememberMe) {
@@ -145,8 +146,15 @@ export const LoginPage: React.FC = () => {
                 type="text"
                 required
                 autoComplete="username"
+                enterKeyHint="next"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === 'Next') && !password) {
+                    e.preventDefault();
+                    passwordInputRef.current?.focus();
+                  }
+                }}
                 placeholder="Enter your username..."
                 className="mt-1.5 h-11 w-full rounded-xl border border-slate-400/50 bg-white/55 px-3.5 text-sm leading-normal text-slate-900 placeholder:text-slate-400 focus:border-[#0B4DA2] focus:bg-white/90 focus:outline-none transition-colors"
               />
@@ -158,10 +166,12 @@ export const LoginPage: React.FC = () => {
               </label>
               <div className="relative mt-1.5">
                 <input
+                  ref={passwordInputRef}
                   type={showPassword ? 'text' : 'password'}
                   required
                   minLength={1}
                   autoComplete="current-password"
+                  enterKeyHint="go"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password..."

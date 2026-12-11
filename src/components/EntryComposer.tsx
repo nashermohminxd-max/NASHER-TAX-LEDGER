@@ -386,12 +386,62 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   const tinInputRef = useRef<HTMLInputElement>(null);
   const referenceNoInputRef = useRef<HTMLInputElement>(null);
   const amountInputRef = useRef<HTMLInputElement>(null);
+  const composerBodyRef = useRef<HTMLDivElement>(null);
+  const submitButtonRef = useRef<HTMLButtonElement>(null);
   const accountDropdownRef = useRef<HTMLDivElement>(null);
   const supportingDocsDropdownRef = useRef<HTMLDivElement>(null);
   const [autofillSessionSalt, setAutofillSessionSalt] = useState<string>(() =>
     Math.random().toString(36).slice(2, 8)
   );
   const [unlockedFields, setUnlockedFields] = useState<Record<string, boolean>>({});
+  const [isMobileMode, setIsMobileMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return (
+      window.matchMedia('(max-width: 1023px)').matches ||
+      window.matchMedia('(pointer: coarse)').matches
+    );
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mqWidth = window.matchMedia('(max-width: 1023px)');
+    const mqCoarse = window.matchMedia('(pointer: coarse)');
+    const update = () => setIsMobileMode(mqWidth.matches || mqCoarse.matches);
+    update();
+    mqWidth.addEventListener('change', update);
+    mqCoarse.addEventListener('change', update);
+    return () => {
+      mqWidth.removeEventListener('change', update);
+      mqCoarse.removeEventListener('change', update);
+    };
+  }, []);
+
+  const focusNextComposerField = (currentEl: HTMLElement) => {
+    const container = composerBodyRef.current;
+    if (!container) return;
+    const candidates = Array.from(
+      container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+        'input:not([type="hidden"]):not([type="checkbox"]):not([disabled]):not([aria-label="Pick date"]), select:not([disabled])'
+      )
+    ).filter((el) => el.getClientRects().length > 0);
+
+    const idx = candidates.indexOf(currentEl as HTMLInputElement | HTMLSelectElement);
+    if (idx >= 0 && idx + 1 < candidates.length) {
+      const nextEl = candidates[idx + 1];
+      if (nextEl instanceof HTMLInputElement) {
+        nextEl.readOnly = false;
+      }
+      nextEl.focus();
+      nextEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    if (submitButtonRef.current) {
+      currentEl.blur();
+      submitButtonRef.current.focus();
+      submitButtonRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
 
   const noSuggestProps = (
     fieldKey: string,
@@ -402,6 +452,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     autoCorrect: 'off' as const,
     autoCapitalize: 'off' as const,
     spellCheck: false,
+    enterKeyHint: isMobileMode ? ('next' as const) : undefined,
     'aria-autocomplete': 'none' as const,
     'data-lpignore': 'true',
     'data-1p-ignore': 'true',
@@ -413,6 +464,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       setUnlockedFields((prev) => (prev[fieldKey] ? prev : { ...prev, [fieldKey]: true }));
     },
     onFocus: (e: React.FocusEvent<HTMLInputElement>) => {
+      e.currentTarget.readOnly = false;
       setTimeout(() => {
         setUnlockedFields((prev) => (prev[fieldKey] ? prev : { ...prev, [fieldKey]: true }));
       }, 0);
@@ -895,9 +947,13 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     e: React.KeyboardEvent<HTMLInputElement>,
     applyValue: (resolved: string) => void
   ) => {
-    if (e.key === 'Enter' && isFormulaExpression(e.currentTarget.value)) {
+    if ((e.key === 'Enter' || e.key === 'Next') && isFormulaExpression(e.currentTarget.value)) {
       e.preventDefault();
       commitFormulaInput(e.currentTarget.value, applyValue);
+      if (isMobileMode) {
+        focusNextComposerField(e.currentTarget);
+        e.stopPropagation();
+      }
       return;
     }
     if (
@@ -1605,8 +1661,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       : ['GOODS', 'SERVICES', 'RENTAL'];
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const isActionKey = e.key === 'Enter' || e.key === 'Next';
     if (
-      e.key !== 'Enter' ||
+      !isActionKey ||
       e.defaultPrevented ||
       e.shiftKey ||
       e.ctrlKey ||
@@ -1619,7 +1676,17 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     if (!target) return;
     const tag = target.tagName;
     if (tag === 'BUTTON' || tag === 'A' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (openAccountDropdownKey || openSupportingDocsDropdown || addingSupportingDoc) return;
+    if (addingSupportingDoc) return;
+
+    if (isMobileMode) {
+      e.preventDefault();
+      setOpenAccountDropdownKey(null);
+      setOpenSupportingDocsDropdown(false);
+      focusNextComposerField(target);
+      return;
+    }
+
+    if (openAccountDropdownKey || openSupportingDocsDropdown) return;
     e.preventDefault();
     handleSubmit();
   };
@@ -1692,7 +1759,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
         </div>
       </div>
 
-      <div onKeyDown={handleComposerKeyDown} className="p-4 sm:p-5 space-y-4 sm:space-y-5">
+      <div ref={composerBodyRef} onKeyDown={handleComposerKeyDown} className="p-4 sm:p-5 space-y-4 sm:space-y-5">
         {/* Shared Transaction Header */}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12 items-end">
           {/* Date / Day */}
@@ -1750,16 +1817,17 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
                 }}
                 onKeyDown={(e) => {
                   if (mode !== 'PURCHASES') return;
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' || e.key === 'Next') {
                     const trimmed = date.trim();
                     if (/^\d{1,2}$/.test(trimmed)) {
                       e.preventDefault();
+                      e.stopPropagation();
                       const dayNum = parseInt(trimmed, 10);
                       if (dayNum >= 1 && dayNum <= activePicker.daysInMonth) {
                         setDate(`${activePicker.monthNumber}/${dayNum}/${activePicker.yearNumber}`);
                         setMonth(activePicker.monthName);
                         setFormError('');
-                        tinInputRef.current?.focus();
+                        focusNextComposerField(e.currentTarget);
                       } else {
                         setFormError(
                           `Day must be between 1 and ${activePicker.daysInMonth} for ${activePicker.monthName} ${activePicker.yearNumber}.`
@@ -2734,10 +2802,19 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
 
         <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
           <div className="text-xs leading-normal text-slate-500 text-center sm:text-left">
-            Press <kbd className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">Enter</kbd> to save quickly · Zero values export as <code className="font-mono">-</code>
+            {isMobileMode ? (
+              <>
+                Tap <kbd className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">Next</kbd> to move to the next field · Zero values export as <code className="font-mono">-</code>
+              </>
+            ) : (
+              <>
+                Press <kbd className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">Enter</kbd> to save quickly · Zero values export as <code className="font-mono">-</code>
+              </>
+            )}
           </div>
           <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2.5 w-full sm:w-auto">
             <button
+              ref={submitButtonRef}
               type="button"
               onClick={() => handleSubmit()}
               className="inline-flex h-11 sm:h-9 w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#18181B] px-4 text-xs font-semibold leading-normal text-white transition-all hover:bg-slate-800 focus:outline-none focus:bg-blue-700 focus:ring-4 focus:ring-blue-500/50 focus:ring-offset-2 focus:ring-offset-white focus-visible:bg-blue-700 focus-visible:ring-4 focus-visible:ring-blue-500/60 focus-visible:ring-offset-2 active:scale-[0.98] active:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
