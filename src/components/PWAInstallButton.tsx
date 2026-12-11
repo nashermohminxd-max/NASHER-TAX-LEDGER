@@ -16,7 +16,7 @@ export const PWAInstallButton: React.FC = () => {
         type="button"
         onClick={install}
         className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/90 px-2.5 sm:px-3 text-xs font-medium leading-normal text-slate-700 transition-colors hover:bg-[#F4F8FD] hover:text-[#0B4DA2] whitespace-nowrap shrink-0 cursor-pointer"
-        title="Install TaxLedger for offline desktop or mobile access"
+        title="Install NPB SALES AND PURCHASES for offline desktop or mobile access"
       >
         <Download className="h-3.5 w-3.5 shrink-0" />
         <span className="hidden sm:inline">Install App</span>
@@ -43,7 +43,7 @@ export const PWAInstallButton: React.FC = () => {
             <div className="w-full max-w-sm rounded-[24px] border-2 border-white bg-white/95 p-6 shadow-2xl shadow-[#0B4DA2]/15 backdrop-blur-xl">
               <div className="flex items-start justify-between gap-4">
                 <h3 className="font-display text-base font-semibold leading-snug text-slate-900">
-                  Install NPB Tax Ledger on iOS
+                  Install NPB SALES AND PURCHASES on iOS
                 </h3>
                 <button
                   type="button"

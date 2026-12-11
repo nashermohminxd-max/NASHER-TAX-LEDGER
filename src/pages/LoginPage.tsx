@@ -2,19 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
-  Cloud,
   Eye,
   EyeOff,
   Loader2,
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
-import { isFirebaseConfigured } from '@/lib/firebase';
 import npbLogo from '@/assets/npb-logo.png';
 
 const REMEMBER_EMAIL_KEY = 'npb_tax_ledger_remember_email_v1';
 
 export const LoginPage: React.FC = () => {
-  const { signIn, isSupabaseMode, cloudAuthError, clearCloudAuthError } = useAuth();
+  const { signIn, cloudAuthError, clearCloudAuthError } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState<string>(() => {
@@ -75,7 +73,6 @@ export const LoginPage: React.FC = () => {
   };
 
   const displayedError = error || cloudAuthError || '';
-  const hasCentralCloud = isFirebaseConfigured || isSupabaseMode;
 
   return (
     <div className="relative min-h-screen w-full overflow-hidden bg-gradient-to-b from-[#4B8FD8] via-[#9DC6ED] to-[#EEF5FC] flex flex-col items-center justify-center p-4 sm:p-8">
@@ -139,33 +136,7 @@ export const LoginPage: React.FC = () => {
             </div>
           )}
 
-          {hasCentralCloud ? (
-            <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC]/85 px-3.5 py-2.5 text-[11px] leading-snug text-[#0B4DA2]">
-              <Cloud className="h-4 w-4 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <span className="block font-semibold">Central Cloud Sync Storage Active</span>
-                <span className="mt-0.5 block text-slate-600">
-                  Enter your Admin, Staff, or Client username and password on any device to
-                  synchronize all ledgers, client files, and .xlsx storage in real time.
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-5 rounded-xl border border-amber-200/90 bg-amber-50/85 px-3 py-2 text-[11px] leading-snug text-amber-900">
-              <strong>Local device only:</strong> Cloud storage is not configured in this
-              environment. Data saves inside this browser only.
-            </div>
-          )}
-
-          <div className="my-4 flex items-center gap-3">
-            <div className="h-px flex-1 bg-slate-300/80" />
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              {hasCentralCloud ? 'Central Cloud Sign-In' : 'Local Device Sign-In'}
-            </span>
-            <div className="h-px flex-1 bg-slate-300/80" />
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} className="mt-6 space-y-3.5">
             <div>
               <label className="block text-xs font-semibold leading-normal text-slate-800">
                 Username

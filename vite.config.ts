@@ -18,8 +18,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'PH TaxLedger — Sales & Purchases Filing',
-          short_name: 'TaxLedger',
+          name: 'NPB SALES AND PURCHASES',
+          short_name: 'NPB SALES AND PURCHASES',
           description: 'Offline-capable Philippine BIR Sales & Purchases ledger with RELIEF-style TIN recall and tax calculations.',
           theme_color: '#0F172A',
           background_color: '#F8FAFC',
