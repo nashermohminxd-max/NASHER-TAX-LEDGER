@@ -1425,7 +1425,9 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     setBranchTradeName('');
     setAddress('');
     setAddress2('');
+    setEntryType('SINGLE');
     setPrivateOrGovt('PRIVATE');
+    setWithholdingAgent('YES');
     setPayeeClassification('');
     setSupportingDocs('');
     setOpenSupportingDocsDropdown(false);
@@ -1579,9 +1581,8 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     onSaveRows(newRows, editingRow?.id);
     if (editingRow) {
       onCancelEdit();
-    } else {
-      resetFormAfterSave();
     }
+    resetFormAfterSave();
   };
 
   const tinDigits = normalizeTinDigits(tin);
