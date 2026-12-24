@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { formatFirestoreErrorMessage, isFirebaseConfigured } from '@/lib/firebase';
 import {
   getActiveCloudSession,
+  registerBusinessAccountCloud,
   restoreCentralCloudSession,
   setActiveCloudSession,
   signInCentralCloud,
@@ -18,13 +19,17 @@ import {
   clearRateLimit,
   recordRateLimitFailure,
 } from '@/lib/rateLimit';
+import {
+  findLocalRegistrationStatus,
+  registerBusinessAccountLocal,
+} from '@/lib/registrationStore';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
   emitBrowserSync,
   requestPersistentBrowserStorage,
 } from '@/lib/browserSync';
-import { loginCredentialsSchema } from '@/lib/validation';
-import type { UserProfile } from '@/types/portal';
+import { loginCredentialsSchema, TERMS_VERSION } from '@/lib/validation';
+import type { BusinessRegistrationInput, UserProfile } from '@/types/portal';
 
 interface AuthContextValue {
   user: UserProfile | null;
@@ -34,6 +39,7 @@ interface AuthContextValue {
   cloudAuthError: string | null;
   clearCloudAuthError: () => void;
   signIn: (email: string, password: string) => Promise<UserProfile>;
+  registerBusiness: (input: BusinessRegistrationInput) => Promise<UserProfile>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -155,7 +161,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Live account listener: immediately enforce revocations or directory updates across devices
   useEffect(() => {
-    if (!isCloudSyncMode || !isFirebaseConfigured || !user?.id) return undefined;
+    if (!isCloudSyncMode || !isFirebaseConfigured || !user?.id || (user.status && user.status !== 'active')) return undefined;
     const unsubAccount = subscribePortalAccountCloud(user.id, (status, nextClientDirId) => {
       if (status === 'revoked') {
         setActiveCloudSession(null);
@@ -228,14 +234,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const profile = await signInCentralCloud(parsed.data.identifier, parsed.data.password);
           setCloudAuthError(null);
-          setIsCloudSyncMode(true);
-          setActiveSessionUser(profile);
+          const isActive = !profile.status || profile.status === 'active';
+          setIsCloudSyncMode(isActive);
+          setActiveSessionUser(isActive ? profile : null);
           setUser(profile);
           return profile;
         } catch (err) {
           const msg = formatFirestoreErrorMessage(err);
           throw new Error(msg);
         }
+      }
+
+      const pendingLocal = await findLocalRegistrationStatus(
+        parsed.data.identifier,
+        parsed.data.password
+      );
+      if (pendingLocal) {
+        setIsCloudSyncMode(false);
+        setActiveSessionUser(null);
+        setUser(pendingLocal);
+        return pendingLocal;
       }
 
       const profile = await authenticatePreviewUser(parsed.data.identifier, parsed.data.password);
@@ -251,6 +269,78 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return profile;
     },
     [hydrateFromSupabase]
+  );
+
+  const registerBusiness = useCallback(
+    async (input: BusinessRegistrationInput): Promise<UserProfile> => {
+      setCloudAuthError(null);
+      if (isSupabaseConfigured && supabase) {
+        const cleanEmail = input.email.trim().toLowerCase();
+        const authEmail = cleanEmail.includes('@')
+          ? cleanEmail
+          : `${cleanEmail.replace(/[^a-z0-9._-]/g, '')}@npb-portal.local`;
+        const acceptedTermsAt = new Date().toISOString();
+        const { data, error } = await supabase.auth.signUp({
+          email: authEmail,
+          password: input.password,
+          options: {
+            data: {
+              full_name: input.companyName.trim(),
+              company_name: input.companyName.trim(),
+              trade_name: input.tradeName.trim(),
+              tin: input.tin.trim(),
+              rdo_code: input.rdoCode.trim(),
+              tax_classification: input.taxClassification,
+              contact_info: input.contactInfo.trim(),
+              accepted_terms_at: acceptedTermsAt,
+              accepted_terms_version: TERMS_VERSION,
+            },
+          },
+        });
+        if (error || !data.user) {
+          throw new Error(error?.message || 'Unable to submit registration.');
+        }
+        const pendingProfile: UserProfile = {
+          id: data.user.id,
+          email: cleanEmail,
+          fullName: input.companyName.trim(),
+          role: 'client',
+          status: 'pending',
+          clientDirectoryId: null,
+          companyName: input.companyName.trim(),
+          tradeName: input.tradeName.trim(),
+          tin: input.tin.trim(),
+          rdoCode: input.rdoCode.trim(),
+          taxClassification: input.taxClassification,
+          contactInfo: input.contactInfo.trim(),
+          acceptedTermsAt,
+          acceptedTermsVersion: TERMS_VERSION,
+          createdAt: acceptedTermsAt,
+          updatedAt: acceptedTermsAt,
+        };
+        setUser(pendingProfile);
+        return pendingProfile;
+      }
+
+      if (isFirebaseConfigured) {
+        try {
+          const pendingProfile = await registerBusinessAccountCloud(input);
+          setIsCloudSyncMode(false);
+          setActiveSessionUser(null);
+          setUser(pendingProfile);
+          return pendingProfile;
+        } catch (err) {
+          throw new Error(formatFirestoreErrorMessage(err));
+        }
+      }
+
+      const pendingProfile = await registerBusinessAccountLocal(input);
+      setIsCloudSyncMode(false);
+      setActiveSessionUser(null);
+      setUser(pendingProfile);
+      return pendingProfile;
+    },
+    []
   );
 
   const signOut = useCallback(async () => {
@@ -298,6 +388,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cloudAuthError,
         clearCloudAuthError,
         signIn,
+        registerBusiness,
         signOut,
         refreshProfile,
       }}

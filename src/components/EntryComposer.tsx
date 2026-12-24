@@ -33,6 +33,7 @@ import {
   formatTin,
   getDefaultDateForCover,
   isFormulaExpression,
+  isPlaceholderTin,
   isValidTinDigits,
   normalizeTinDigits,
   parseAmount,
@@ -157,6 +158,8 @@ interface EntryComposerProps {
   editingRow: LedgerRow | null;
   onCancelEdit: () => void;
   onSaveRows: (rows: LedgerRow[], replaceRowId?: string) => void;
+  onSwitchMode?: (nextMode: LedgerMode) => void;
+  clientRdoCode?: string;
 }
 
 function parseAccountTitleLines(raw: string): string[] {
@@ -335,7 +338,10 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
   editingRow,
   onCancelEdit,
   onSaveRows,
+  onSwitchMode,
+  clientRdoCode,
 }) => {
+  const [stickyDefaults, setStickyDefaults] = useState<boolean>(false);
   const [entryType, setEntryType] = useState<'SINGLE' | 'SPLIT'>('SINGLE');
   const [date, setDate] = useState<string>(() =>
     mode === 'PURCHASES' ? '' : getDefaultDateForCover(coveredMonth, coveredYear, mode)
@@ -1468,11 +1474,21 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     setLines((prev) => prev.filter((l) => l.key !== key));
   };
 
-  const resetFormAfterSave = () => {
-    const nextDate = mode === 'PURCHASES' ? '' : getDefaultDateForCover(coveredMonth, coveredYear, mode);
+  const resetFormAfterSave = (preserveSticky = false) => {
+    const prevDate = date;
+    const prevMonth = month;
+    const prevCategory = lines[0]?.category ?? 'GOODS';
+    const nextDate =
+      preserveSticky && prevDate
+        ? prevDate
+        : mode === 'PURCHASES'
+        ? ''
+        : getDefaultDateForCover(coveredMonth, coveredYear, mode);
     setDate(nextDate);
     setMonth(
-      coveredMonth !== 'ALL'
+      preserveSticky && prevMonth
+        ? prevMonth
+        : coveredMonth !== 'ALL'
         ? coveredMonth
         : deriveMonthFromDate(nextDate) || 'JANUARY'
     );
@@ -1488,16 +1504,20 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     setSupportingDocs('');
     setOpenSupportingDocsDropdown(false);
     setReferenceNo('');
-    setLines([createDraftLine('GOODS', 'PRIVATE', 'VATABLE')]);
+    setLines([createDraftLine(preserveSticky ? prevCategory : 'GOODS', 'PRIVATE', 'VATABLE')]);
     setFormError('');
     setTinAutofilled(false);
     setUnlockedFields({});
     setAutofillSessionSalt(Math.random().toString(36).slice(2, 8));
-    if (mode === 'PURCHASES') {
-      dateInputRef.current?.focus();
-    } else {
-      tinInputRef.current?.focus();
-    }
+    requestAnimationFrame(() => {
+      if (preserveSticky) {
+        tinInputRef.current?.focus();
+      } else if (mode === 'PURCHASES') {
+        dateInputRef.current?.focus();
+      } else {
+        tinInputRef.current?.focus();
+      }
+    });
   };
 
   const activePicker = getActiveMonthYearForPicker(month, coveredMonth, coveredYear);
@@ -1512,7 +1532,7 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       : ''
     : date;
 
-  const handleSubmit = (e?: React.FormEvent) => {
+  const handleSubmit = (e?: React.FormEvent, duplicateAfterSave = false) => {
     e?.preventDefault();
     setFormError('');
 
@@ -1637,8 +1657,17 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
     onSaveRows(newRows, editingRow?.id);
     if (editingRow) {
       onCancelEdit();
+      resetFormAfterSave(stickyDefaults);
+      return;
     }
-    resetFormAfterSave();
+    if (duplicateAfterSave) {
+      // Keep header & category values ready for immediate next entry / duplicate line
+      setReferenceNo('');
+      setFormError('');
+      requestAnimationFrame(() => amountInputRef.current?.focus());
+      return;
+    }
+    resetFormAfterSave(stickyDefaults);
   };
 
   const tinDigits = normalizeTinDigits(tin);
@@ -1660,7 +1689,55 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       ? ['N/A', 'GOODS', 'SERVICES', 'RENTAL']
       : ['GOODS', 'SERVICES', 'RENTAL'];
 
+  const softCompositeDuplicateRow = (() => {
+    const cleanRef = normalizedReferenceNo;
+    const cleanDate = formatDateSlash(date.trim());
+    if (!tinDigits || !cleanRef || cleanRef === '-' || cleanRef === 'N/A' || !cleanDate) {
+      return undefined;
+    }
+    return knownRows.find((r) => {
+      if (editingRow && r.id === editingRow.id) return false;
+      return (
+        normalizeTinDigits(r.tin) === tinDigits &&
+        (r.referenceNo ?? '').trim().toUpperCase() === cleanRef &&
+        formatDateSlash((r.date ?? '').trim()) === cleanDate
+      );
+    });
+  })();
+
+  const softWarnings: string[] = [];
+  if (tinDigits && isPlaceholderTin(tin)) {
+    softWarnings.push('Placeholder TIN (000-000-000-000) detected — verify actual BIR TIN before filing.');
+  }
+  if (clientRdoCode !== undefined && !clientRdoCode.trim()) {
+    softWarnings.push('Client RDO code is missing in directory profile.');
+  }
+  if (softCompositeDuplicateRow) {
+    softWarnings.push(
+      `Possible duplicate: matching TIN + Ref No. "${referenceNo.trim()}" + Date "${date.trim()}" already exists.`
+    );
+  }
+
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Power-user encoding shortcuts
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      handleSubmit(undefined, e.shiftKey);
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (e.key === '1' && onSwitchMode) {
+        e.preventDefault();
+        onSwitchMode('SALES');
+        return;
+      }
+      if (e.key === '2' && onSwitchMode) {
+        e.preventDefault();
+        onSwitchMode('PURCHASES');
+        return;
+      }
+    }
+
     const isActionKey = e.key === 'Enter' || e.key === 'Next';
     if (
       !isActionKey ||
@@ -1736,10 +1813,23 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
             <span className="whitespace-nowrap">Auto-Calculate VAT &amp; WHT</span>
           </label>
 
+          <label
+            title="Keep Date, Month, and Category populated after saving for fast batch encoding"
+            className="inline-flex h-9 items-center gap-2 text-xs font-medium leading-normal text-slate-700 cursor-pointer select-none"
+          >
+            <input
+              type="checkbox"
+              checked={stickyDefaults}
+              onChange={(e) => setStickyDefaults(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-[#0B4DA2] focus:ring-[#0B4DA2]"
+            />
+            <span className="whitespace-nowrap">Sticky Date / Month / Cat</span>
+          </label>
+
           {!editingRow && (
             <button
               type="button"
-              onClick={resetFormAfterSave}
+              onClick={() => resetFormAfterSave(false)}
               className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium leading-normal text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
             >
               Clear Fields
@@ -1760,6 +1850,20 @@ export const EntryComposer: React.FC<EntryComposerProps> = ({
       </div>
 
       <div ref={composerBodyRef} onKeyDown={handleComposerKeyDown} className="p-4 sm:p-5 space-y-4 sm:space-y-5">
+        {softWarnings.length > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-900 space-y-0.5">
+            {softWarnings.map((w) => (
+              <div key={w}>Warning: {w}</div>
+            ))}
+          </div>
+        )}
+        <div className="hidden sm:flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[10px] text-slate-400">
+          <span><kbd className="rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-slate-600">Ctrl+S</kbd> Save</span>
+          <span><kbd className="rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-slate-600">Ctrl+Shift+S</kbd> Save &amp; Duplicate</span>
+          {onSwitchMode && (
+            <span><kbd className="rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-slate-600">Alt+1/2</kbd> Sales / Purchases</span>
+          )}
+        </div>
         {/* Shared Transaction Header */}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12 items-end">
           {/* Date / Day */}

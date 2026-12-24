@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2 } from 'lucide-react';
 import type { LedgerMode, LedgerRow } from '../types/tax';
 import {
@@ -26,6 +26,26 @@ interface AnalyticsDashboardProps {
 }
 
 type AnalysisScope = 'SALES' | 'PURCHASES' | 'COMBINED';
+type PeriodFilterMode = 'COVERED' | 'QUARTER' | 'ALL';
+type QuarterNum = 1 | 2 | 3 | 4;
+
+const QUARTERS: ReadonlyArray<{
+  q: QuarterNum;
+  label: string;
+  range: string;
+  months: readonly FilingMonth[];
+}> = [
+  { q: 1, label: 'Q1', range: 'Jan–Mar', months: ['JANUARY', 'FEBRUARY', 'MARCH'] },
+  { q: 2, label: 'Q2', range: 'Apr–Jun', months: ['APRIL', 'MAY', 'JUNE'] },
+  { q: 3, label: 'Q3', range: 'Jul–Sep', months: ['JULY', 'AUGUST', 'SEPTEMBER'] },
+  { q: 4, label: 'Q4', range: 'Oct–Dec', months: ['OCTOBER', 'NOVEMBER', 'DECEMBER'] },
+];
+
+function getQuarterForMonth(month: string): QuarterNum | null {
+  const upper = month.trim().toUpperCase();
+  const found = QUARTERS.find((item) => item.months.includes(upper as FilingMonth));
+  return found ? found.q : null;
+}
 
 export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
   activeMode,
@@ -37,20 +57,20 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
   onInspectFlaggedRows,
 }) => {
   const [scope, setScope] = useState<AnalysisScope>(activeMode);
-  const [periodFilterMode, setPeriodFilterMode] = useState<'COVERED' | 'ALL'>('COVERED');
+  const [periodFilterMode, setPeriodFilterMode] = useState<PeriodFilterMode>('COVERED');
+  const [selectedQuarter, setSelectedQuarter] = useState<QuarterNum>(
+    () => getQuarterForMonth(monthCover) ?? 1
+  );
+  const [summaryTableView, setSummaryTableView] = useState<'MONTH' | 'QUARTER'>('MONTH');
 
+  useEffect(() => {
+    const q = getQuarterForMonth(monthCover);
+    if (q) setSelectedQuarter(q);
+  }, [monthCover]);
+
+  const activeQuarterDef = QUARTERS.find((q) => q.q === selectedQuarter) ?? QUARTERS[0];
   const activeMonthFilter = periodFilterMode === 'COVERED' ? monthCover : 'ALL';
   const activeYearFilter = yearCover;
-
-  const periodSalesRows = useMemo(
-    () => salesRows.filter((r) => rowMatchesPeriod(r, activeMonthFilter, activeYearFilter)),
-    [salesRows, activeMonthFilter, activeYearFilter]
-  );
-
-  const periodPurchasesRows = useMemo(
-    () => purchasesRows.filter((r) => rowMatchesPeriod(r, activeMonthFilter, activeYearFilter)),
-    [purchasesRows, activeMonthFilter, activeYearFilter]
-  );
 
   const yearOnlySalesRows = useMemo(
     () => salesRows.filter((r) => rowMatchesPeriod(r, 'ALL', activeYearFilter)),
@@ -61,6 +81,22 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     () => purchasesRows.filter((r) => rowMatchesPeriod(r, 'ALL', activeYearFilter)),
     [purchasesRows, activeYearFilter]
   );
+
+  const periodSalesRows = useMemo(() => {
+    if (periodFilterMode === 'QUARTER') {
+      const allowed = new Set<string>(activeQuarterDef.months);
+      return yearOnlySalesRows.filter((r) => allowed.has(getRowFilingMonth(r)));
+    }
+    return salesRows.filter((r) => rowMatchesPeriod(r, activeMonthFilter, activeYearFilter));
+  }, [periodFilterMode, activeQuarterDef, yearOnlySalesRows, salesRows, activeMonthFilter, activeYearFilter]);
+
+  const periodPurchasesRows = useMemo(() => {
+    if (periodFilterMode === 'QUARTER') {
+      const allowed = new Set<string>(activeQuarterDef.months);
+      return yearOnlyPurchasesRows.filter((r) => allowed.has(getRowFilingMonth(r)));
+    }
+    return purchasesRows.filter((r) => rowMatchesPeriod(r, activeMonthFilter, activeYearFilter));
+  }, [periodFilterMode, activeQuarterDef, yearOnlyPurchasesRows, purchasesRows, activeMonthFilter, activeYearFilter]);
 
   const scopedRows = useMemo(() => {
     if (scope === 'SALES') return periodSalesRows;
@@ -118,6 +154,17 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       month,
       ...computeLedgerTotals(map.get(month) ?? [], modeForCalc),
     }));
+  }, [yearScopedRows, modeForCalc]);
+
+  const byQuarter = useMemo(() => {
+    return QUARTERS.map((qtr) => {
+      const allowed = new Set<string>(qtr.months);
+      const qRows = yearScopedRows.filter((r) => allowed.has(getRowFilingMonth(r)));
+      return {
+        ...qtr,
+        ...computeLedgerTotals(qRows, modeForCalc),
+      };
+    });
   }, [yearScopedRows, modeForCalc]);
 
   const byCategory = useMemo(() => {
@@ -214,6 +261,17 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       ? monthCover
       : `${MONTH_SHORT_LABELS[monthCover as FilingMonth] ?? monthCover} ${yearCover}`;
 
+  const activePeriodLabel =
+    periodFilterMode === 'QUARTER'
+      ? `${activeQuarterDef.label} (${activeQuarterDef.range})${
+          activeYearFilter !== 'ALL' ? ` ${activeYearFilter}` : ''
+        }`
+      : activeMonthFilter === 'ALL'
+      ? activeYearFilter === 'ALL'
+        ? 'All Months & Years'
+        : `Full Year ${activeYearFilter}`
+      : `${activeMonthFilter}${activeYearFilter !== 'ALL' ? ` ${activeYearFilter}` : ''}`;
+
   return (
     <div className="space-y-5 sm:space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -223,19 +281,17 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
           </h2>
           <p className="text-xs leading-normal text-slate-500 break-words">
             Live BIR VAT, Withholding Tax, and account breakdown ·{' '}
-            <span className="font-semibold text-slate-700">
-              {activeMonthFilter === 'ALL'
-                ? activeYearFilter === 'ALL'
-                  ? 'All Months & Years'
-                  : `Full Year ${activeYearFilter}`
-                : `${activeMonthFilter}${activeYearFilter !== 'ALL' ? ` ${activeYearFilter}` : ''}`}
-            </span>
+            <span className="font-semibold text-slate-700">{activePeriodLabel}</span>
           </p>
         </div>
 
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
-          {monthCover !== 'ALL' && (
-            <div className="grid w-full sm:w-auto sm:inline-flex grid-cols-2 rounded-xl border border-white/90 bg-white/80 backdrop-blur-md p-1 h-10 sm:h-9">
+          <div
+            className={`grid w-full sm:w-auto sm:inline-flex ${
+              monthCover !== 'ALL' ? 'grid-cols-3' : 'grid-cols-2'
+            } rounded-xl border border-white/90 bg-white/80 backdrop-blur-md p-1 h-10 sm:h-9`}
+          >
+            {monthCover !== 'ALL' && (
               <button
                 type="button"
                 onClick={() => setPeriodFilterMode('COVERED')}
@@ -247,17 +303,51 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
               >
                 {coveredLabel}
               </button>
-              <button
-                type="button"
-                onClick={() => setPeriodFilterMode('ALL')}
-                className={`inline-flex h-full items-center justify-center rounded-lg px-2.5 sm:px-3 text-xs font-semibold leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  periodFilterMode === 'ALL'
-                    ? 'bg-[#18181B] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                All Months ({yearCover === 'ALL' ? 'All' : yearCover})
-              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodFilterMode('QUARTER');
+                setSummaryTableView('QUARTER');
+              }}
+              className={`inline-flex h-full items-center justify-center rounded-lg px-2.5 sm:px-3 text-xs font-semibold leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                periodFilterMode === 'QUARTER'
+                  ? 'bg-[#0B4DA2] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Per Quarter
+            </button>
+            <button
+              type="button"
+              onClick={() => setPeriodFilterMode('ALL')}
+              className={`inline-flex h-full items-center justify-center rounded-lg px-2.5 sm:px-3 text-xs font-semibold leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                periodFilterMode === 'ALL'
+                  ? 'bg-[#18181B] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Months ({yearCover === 'ALL' ? 'All' : yearCover})
+            </button>
+          </div>
+
+          {periodFilterMode === 'QUARTER' && (
+            <div className="grid w-full sm:w-auto sm:inline-flex grid-cols-4 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC]/90 p-1 h-10 sm:h-9">
+              {QUARTERS.map((qtr) => (
+                <button
+                  key={qtr.q}
+                  type="button"
+                  onClick={() => setSelectedQuarter(qtr.q)}
+                  title={`${qtr.label} (${qtr.range})${yearCover !== 'ALL' ? ` ${yearCover}` : ''}`}
+                  className={`inline-flex h-full items-center justify-center rounded-lg px-2.5 text-xs font-semibold leading-none transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedQuarter === qtr.q
+                      ? 'bg-[#0B4DA2] text-white shadow-xs'
+                      : 'text-[#0B4DA2] hover:bg-white/80'
+                  }`}
+                >
+                  {qtr.label}
+                </button>
+              ))}
             </div>
           )}
 
@@ -422,14 +512,42 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       {/* Breakdown Tables Grid */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <div className="rounded-2xl border border-white/90 bg-white/80 backdrop-blur-xl overflow-hidden shadow-[0_8px_28px_-12px_rgba(11,77,162,0.1)]">
-          <div className="border-b border-slate-200/70 px-5 py-3.5">
-            <h3 className="font-display text-sm font-semibold text-slate-900">Summary by Month</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 px-5 py-3">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              {summaryTableView === 'QUARTER' ? 'Summary by Quarter' : 'Summary by Month'}
+            </h3>
+            <div className="inline-flex rounded-lg border border-slate-200/90 bg-slate-100/80 p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setSummaryTableView('MONTH')}
+                className={`rounded-md px-2.5 py-1 whitespace-nowrap transition-colors cursor-pointer ${
+                  summaryTableView === 'MONTH'
+                    ? 'bg-white text-[#0B4DA2] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                By Month
+              </button>
+              <button
+                type="button"
+                onClick={() => setSummaryTableView('QUARTER')}
+                className={`rounded-md px-2.5 py-1 whitespace-nowrap transition-colors cursor-pointer ${
+                  summaryTableView === 'QUARTER'
+                    ? 'bg-white text-[#0B4DA2] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                By Quarter
+              </button>
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200/80 bg-[#F4F8FD]/90 text-slate-600">
-                  <th className="px-4 py-2 font-semibold">MONTH</th>
+                  <th className="px-4 py-2 font-semibold">
+                    {summaryTableView === 'QUARTER' ? 'QUARTER' : 'MONTH'}
+                  </th>
                   <th className="px-3 py-2 text-right font-semibold">ROWS</th>
                   <th className="px-3 py-2 text-right font-semibold">NET / EXEMPT</th>
                   <th className="px-3 py-2 text-right font-semibold">VAT</th>
@@ -438,7 +556,53 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {byMonth.length === 0 ? (
+                {summaryTableView === 'QUARTER' ? (
+                  byQuarter.map((q) => {
+                    const isQuarterSelected =
+                      periodFilterMode === 'QUARTER' && selectedQuarter === q.q;
+                    return (
+                      <tr
+                        key={q.q}
+                        onClick={() => {
+                          setSelectedQuarter(q.q);
+                          setPeriodFilterMode('QUARTER');
+                        }}
+                        className={`${
+                          isQuarterSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                        } cursor-pointer`}
+                      >
+                        <td className="px-4 py-2.5 font-semibold text-slate-900">
+                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                            {q.label}
+                            <span className="text-[11px] font-medium text-slate-500">
+                              ({q.range})
+                            </span>
+                            {isQuarterSelected && (
+                              <span className="rounded bg-blue-700 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                Active
+                              </span>
+                            )}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums-mono text-slate-600">
+                          {q.rowCount}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums-mono text-slate-700">
+                          {formatAccounting(q.netOfVat + q.nonVatExempt)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums-mono text-slate-700">
+                          {formatAccounting(q.vat)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums-mono text-slate-700">
+                          {formatAccounting(q.totalWithholding)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums-mono font-semibold text-slate-900">
+                          {formatAccounting(q.total)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                ) : byMonth.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
                       No monthly data available.
@@ -446,7 +610,12 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                   </tr>
                 ) : (
                   byMonth.map((m) => {
-                    const isCovered = monthCover !== 'ALL' && m.month === monthCover;
+                    const isCovered =
+                      periodFilterMode === 'COVERED'
+                        ? monthCover !== 'ALL' && m.month === monthCover
+                        : periodFilterMode === 'QUARTER'
+                        ? activeQuarterDef.months.includes(m.month as FilingMonth)
+                        : false;
                     const isValidMonth = FILING_MONTHS.includes(m.month as FilingMonth);
                     return (
                       <tr
@@ -466,7 +635,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             {m.month}
                             {isCovered && (
                               <span className="rounded bg-blue-700 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                                Cover
+                                {periodFilterMode === 'QUARTER' ? activeQuarterDef.label : 'Cover'}
                               </span>
                             )}
                           </span>

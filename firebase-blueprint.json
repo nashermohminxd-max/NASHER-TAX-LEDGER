@@ -72,6 +72,19 @@
           "type": "string",
           "maxLength": 64
         },
+        "adminCommitHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "adminResetEncrypted": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "lastAdminProofReveal": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -266,6 +279,10 @@
         "month": {
           "type": "string",
           "maxLength": 24
+        },
+        "filingYear": {
+          "type": "string",
+          "maxLength": 16
         },
         "branchTradeName": {
           "type": "string",
@@ -726,12 +743,103 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PendingCredential": {
+      "title": "PendingCredential",
+      "description": "Hashed password verification record for self-registered accounts awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "pattern": "^acct_[0-9a-f]{64}$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "passwordHash": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "passwordSalt": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "wrapSalt": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "wrappedIv": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "wrappedVaultKey": { "type": "string", "minLength": 1, "maxLength": 8192 },
+        "editCommitHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountId", "username", "passwordHash", "passwordSalt", "createdAt", "updatedAt"]
+    },
+    "RegistrationRequest": {
+      "title": "RegistrationRequest",
+      "description": "Self-registered business application awaiting firm administrator review.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "pattern": "^acct_[0-9a-f]{64}$" },
+        "queueScope": { "type": "string", "enum": ["npb_firm_intake"] },
+        "username": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "tradeName": { "type": "string", "maxLength": 200 },
+        "tin": { "type": "string", "maxLength": 32 },
+        "rdoCode": { "type": "string", "maxLength": 24 },
+        "taxClassification": { "type": "string", "enum": ["VAT", "NON_VAT"] },
+        "contactInfo": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "assignedClientDirectoryId": { "type": "string", "maxLength": 128 },
+        "acceptedTermsAt": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "acceptedTermsVersion": { "type": "string", "enum": ["1.0"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "accountId", "queueScope", "username", "companyName", "tradeName", "tin", "rdoCode",
+        "taxClassification", "contactInfo", "status", "rejectionReason",
+        "assignedClientDirectoryId", "acceptedTermsAt", "acceptedTermsVersion",
+        "reviewedBy", "reviewedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "PasswordResetRequest": {
+      "title": "PasswordResetRequest",
+      "description": "User-submitted password reset request awaiting firm administrator approval.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "pattern": "^rst_[0-9a-f]{64}$" },
+        "queueScope": { "type": "string", "enum": ["npb_firm_intake"] },
+        "accountId": { "type": "string", "pattern": "^acct_[0-9a-f]{64}$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "note": { "type": "string", "maxLength": 300 },
+        "passwordHash": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "passwordSalt": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "wrapSalt": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "wrappedIv": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "wrappedVaultKey": { "type": "string", "minLength": 1, "maxLength": 8192 },
+        "editCommitHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId", "queueScope", "accountId", "username", "note",
+        "passwordHash", "passwordSalt", "wrapSalt", "wrappedIv",
+        "wrappedVaultKey", "editCommitHash", "status", "rejectionReason",
+        "reviewedBy", "reviewedAt", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/portalAccounts/{accountId}": {
       "schema": { "$ref": "#/entities/PortalAccount" },
       "description": "Hashed credential accounts wrapping Central Cloud Space keys and single-use edit proof hashes."
+    },
+    "/pendingCredentials/{accountId}": {
+      "schema": { "$ref": "#/entities/PendingCredential" },
+      "description": "PBKDF2 credentials for pending/rejected self-registrations without cloudSpace access."
+    },
+    "/registrationRequests/{accountId}": {
+      "schema": { "$ref": "#/entities/RegistrationRequest" },
+      "description": "Firm intake queue for self-registered business accounts."
+    },
+    "/passwordResetRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PasswordResetRequest" },
+      "description": "Firm intake queue for user-submitted password reset requests awaiting admin approval."
     },
     "/cloudSpaces/{spaceId}": {
       "schema": { "$ref": "#/entities/CloudSpace" },

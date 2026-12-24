@@ -35,9 +35,12 @@ import {
   recordRateLimitFailure,
 } from '@/lib/rateLimit';
 import { readLocalVaultBlob } from '@/lib/vaultService';
-import { stripControlChars } from '@/lib/validation';
+import { stripControlChars, TERMS_VERSION } from '@/lib/validation';
 import type {
+  BusinessRegistrationInput,
   ClientDirectory,
+  PasswordResetRequest,
+  RegistrationRequest,
   StaffDirectoryAccount,
   TaxClassification,
   UserProfile,
@@ -61,7 +64,7 @@ import {
   slugifyClientName,
   stripLegacyDefaultAccountTitles,
 } from '@/utils/clientStorage';
-import { FILING_MONTHS, formatTin, normalizeTinDigits } from '@/utils/taxEngine';
+import { FILING_MONTHS, extractYearFromDate, formatTin, normalizeTinDigits } from '@/utils/taxEngine';
 
 export const BOOTSTRAPPED_ADMIN_USERNAME = 'staff.npbservices';
 export const BOOTSTRAPPED_ADMIN_EMAIL_ALIAS = 'staff.npbservices@gmail.com';
@@ -75,7 +78,7 @@ const DEFAULT_MONTH_COVER = FILING_MONTHS[new Date().getMonth()];
 const DEFAULT_YEAR_COVER = String(Math.max(2026, new Date().getFullYear()));
 
 interface WrappedAccountSecrets {
-  spaceId: string;
+  spaceId?: string;
   clientDirectoryId: string | null;
   editSecret: string;
   adminPrivateKeyB64?: string;
@@ -408,6 +411,7 @@ function buildLedgerEntryCreatePayload(
     auditNote: safeAuditNote,
     date: clampStr(row.date, 32),
     month: clampStr(row.month, 24),
+    filingYear: clampStr(extractYearFromDate(row.date), 16),
     branchTradeName: clampStr(row.branchTradeName, 200),
     payor: clampStr(row.payor, 250),
     tin: clampStr(row.tin, 32),
@@ -455,6 +459,7 @@ function buildLedgerEntryUpdatePayload(
     entryKind,
     date: clampStr(row.date, 32),
     month: clampStr(row.month, 24),
+    filingYear: clampStr(extractYearFromDate(row.date), 16),
     branchTradeName: clampStr(row.branchTradeName, 200),
     payor: clampStr(row.payor, 250),
     tin: clampStr(row.tin, 32),
@@ -529,9 +534,49 @@ export async function signInCentralCloud(
     handleFirestoreError(err, OperationType.GET, accountPath);
   }
 
-  // First-time Admin bootstrap into Central Cloud Sync Space
+  // First-time Admin bootstrap or pending/rejected registration check
   if (!snap.exists()) {
     if (accountId !== BOOTSTRAPPED_ADMIN_ACCOUNT_ID) {
+      // Check if user has a pending or rejected self-registration request
+      try {
+        const [credSnap, reqSnap] = await Promise.all([
+          getDoc(doc(db, 'pendingCredentials', accountId)),
+          getDoc(doc(db, 'registrationRequests', accountId)),
+        ]);
+        if (credSnap.exists() && reqSnap.exists()) {
+          const cred = credSnap.data();
+          const reqData = reqSnap.data();
+          const ok = await verifyPassword(
+            password,
+            String(cred.passwordHash ?? ''),
+            String(cred.passwordSalt ?? '')
+          );
+          if (ok && reqData.status !== 'approved') {
+            clearRateLimit(rateKey);
+            return {
+              id: accountId,
+              email: String(reqData.username ?? normalized),
+              fullName: String(reqData.companyName ?? normalized),
+              role: 'client',
+              status: reqData.status === 'rejected' ? 'rejected' : 'pending',
+              clientDirectoryId: null,
+              companyName: String(reqData.companyName ?? ''),
+              tradeName: String(reqData.tradeName ?? ''),
+              tin: String(reqData.tin ?? ''),
+              rdoCode: String(reqData.rdoCode ?? ''),
+              taxClassification: reqData.taxClassification === 'NON_VAT' ? 'NON_VAT' : 'VAT',
+              contactInfo: String(reqData.contactInfo ?? ''),
+              rejectionReason: String(reqData.rejectionReason ?? ''),
+              acceptedTermsAt: String(reqData.acceptedTermsAt ?? ''),
+              acceptedTermsVersion: String(reqData.acceptedTermsVersion ?? TERMS_VERSION),
+              createdAt: toIsoString(reqData.createdAt),
+              updatedAt: toIsoString(reqData.updatedAt),
+            };
+          }
+        }
+      } catch {
+        // Fall through to generic invalid credentials message
+      }
       recordRateLimitFailure(rateKey, AUTH_RATE_LIMIT);
       throw new Error('Invalid username or password.');
     }
@@ -676,6 +721,44 @@ export async function signInCentralCloud(
     handleFirestoreError(err, OperationType.GET, `cloudSpaces/${spaceId}`);
   }
 
+  // First login after approval using the applicant's own official password:
+  // seal spaceId/clientDirectoryId and hand admin an encrypted editSecret copy.
+  let activeEditSecret = decryptedSecrets.editSecret;
+  const resolvedClientDirId =
+    decryptedSecrets.clientDirectoryId ??
+    (data.clientDirectoryId ? String(data.clientDirectoryId) : null);
+
+  if (!decryptedSecrets.spaceId || String(data.adminEncryptedSecret ?? '') === 'PENDING_FIRST_LOGIN') {
+    const nextEditSecret = randomHex(32);
+    const nextCommitHash = await sha256Hex(nextEditSecret);
+    const nextAdminEncrypted = await encryptWithAdminPublicKey(adminPublicKeyB64, nextEditSecret);
+    const sealed = await encryptSecretWithPassword(
+      JSON.stringify({
+        spaceId,
+        clientDirectoryId: resolvedClientDirId,
+        editSecret: nextEditSecret,
+        ...(decryptedSecrets.adminPrivateKeyB64
+          ? { adminPrivateKeyB64: decryptedSecrets.adminPrivateKeyB64 }
+          : {}),
+      } satisfies WrappedAccountSecrets),
+      password
+    );
+    try {
+      await updateDoc(doc(db, 'portalAccounts', accountId), {
+        wrapSalt: sealed.wrapSalt,
+        wrappedIv: sealed.wrappedIv,
+        wrappedVaultKey: sealed.wrappedVaultKey,
+        lastProofReveal: decryptedSecrets.editSecret,
+        editCommitHash: nextCommitHash,
+        adminEncryptedSecret: nextAdminEncrypted,
+        updatedAt: serverTimestamp(),
+      });
+      activeEditSecret = nextEditSecret;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, accountPath);
+    }
+  }
+
   clearRateLimit(rateKey);
 
   const profile: UserProfile = {
@@ -683,7 +766,7 @@ export async function signInCentralCloud(
     email: String(data.username ?? normalized),
     fullName: String(data.fullName ?? normalized),
     role: mapUserRole(data.role),
-    clientDirectoryId: decryptedSecrets.clientDirectoryId ?? (data.clientDirectoryId ? String(data.clientDirectoryId) : null),
+    clientDirectoryId: resolvedClientDirId,
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
   };
@@ -692,7 +775,7 @@ export async function signInCentralCloud(
     accountId,
     user: profile,
     spaceId,
-    editSecret: decryptedSecrets.editSecret,
+    editSecret: activeEditSecret,
     adminPublicKeyB64,
     adminPrivateKeyB64: decryptedSecrets.adminPrivateKeyB64,
   });
@@ -899,25 +982,54 @@ async function revokeClientPortalAccountIfExists(
     ) {
       return;
     }
-    const prevSecret = await decryptWithAdminPrivateKey(
-      session.adminPrivateKeyB64,
-      String(data.adminEncryptedSecret ?? '')
-    );
+    const canUseAdminProof =
+      Boolean(data.adminCommitHash && data.adminResetEncrypted) &&
+      String(data.adminEncryptedSecret ?? '') === 'PENDING_FIRST_LOGIN';
     const nextSecret = randomHex(32);
     const nextCommitHash = await sha256Hex(nextSecret);
     const nextAdminEnc = await encryptWithAdminPublicKey(session.adminPublicKeyB64, nextSecret);
 
-    await updateDoc(accountRef, {
-      status: 'revoked',
-      clientDirectoryId: null,
-      wrapSalt: 'REVOKED',
-      wrappedIv: 'REVOKED',
-      wrappedVaultKey: 'REVOKED',
-      lastProofReveal: prevSecret,
-      editCommitHash: nextCommitHash,
-      adminEncryptedSecret: nextAdminEnc,
-      updatedAt: serverTimestamp(),
-    });
+    if (canUseAdminProof) {
+      const prevAdminSecret = await decryptWithAdminPrivateKey(
+        session.adminPrivateKeyB64,
+        String(data.adminResetEncrypted ?? '')
+      );
+      const nextAdminReset = randomHex(32);
+      const nextAdminCommitHash = await sha256Hex(nextAdminReset);
+      const nextAdminResetEnc = await encryptWithAdminPublicKey(
+        session.adminPublicKeyB64,
+        nextAdminReset
+      );
+      await updateDoc(accountRef, {
+        status: 'revoked',
+        clientDirectoryId: null,
+        wrapSalt: 'REVOKED',
+        wrappedIv: 'REVOKED',
+        wrappedVaultKey: 'REVOKED',
+        lastAdminProofReveal: prevAdminSecret,
+        adminCommitHash: nextAdminCommitHash,
+        adminResetEncrypted: nextAdminResetEnc,
+        editCommitHash: nextCommitHash,
+        adminEncryptedSecret: nextAdminEnc,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const prevSecret = await decryptWithAdminPrivateKey(
+        session.adminPrivateKeyB64,
+        String(data.adminEncryptedSecret ?? '')
+      );
+      await updateDoc(accountRef, {
+        status: 'revoked',
+        clientDirectoryId: null,
+        wrapSalt: 'REVOKED',
+        wrappedIv: 'REVOKED',
+        wrappedVaultKey: 'REVOKED',
+        lastProofReveal: prevSecret,
+        editCommitHash: nextCommitHash,
+        adminEncryptedSecret: nextAdminEnc,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch {
     // Non-fatal if already revoked or key mismatch
   }
@@ -971,10 +1083,10 @@ async function upsertClientPortalAccountCloud(params: {
       throw new Error('Client login password must be at least 8 characters.');
     }
 
-    const prevEditSecret = await decryptWithAdminPrivateKey(
-      session.adminPrivateKeyB64,
-      String(existing.adminEncryptedSecret ?? '')
-    );
+    const useAdminResetProof =
+      Boolean(existing.adminCommitHash && existing.adminResetEncrypted) &&
+      String(existing.adminEncryptedSecret ?? '') === 'PENDING_FIRST_LOGIN';
+
     const nextEditSecret = randomHex(32);
     const nextCommitHash = await sha256Hex(nextEditSecret);
     const nextAdminEnc = await encryptWithAdminPublicKey(session.adminPublicKeyB64, nextEditSecret);
@@ -988,21 +1100,42 @@ async function upsertClientPortalAccountCloud(params: {
       params.password
     );
 
+    const updatePayload: Record<string, unknown> = {
+      fullName: clampStr(params.companyName, 200),
+      status: 'active',
+      clientDirectoryId: params.clientDirectoryId,
+      passwordHash,
+      passwordSalt,
+      wrapSalt: wrapped.wrapSalt,
+      wrappedIv: wrapped.wrappedIv,
+      wrappedVaultKey: wrapped.wrappedVaultKey,
+      editCommitHash: nextCommitHash,
+      adminEncryptedSecret: nextAdminEnc,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (useAdminResetProof) {
+      const prevAdminSecret = await decryptWithAdminPrivateKey(
+        session.adminPrivateKeyB64,
+        String(existing.adminResetEncrypted ?? '')
+      );
+      const nextAdminReset = randomHex(32);
+      updatePayload.lastAdminProofReveal = prevAdminSecret;
+      updatePayload.adminCommitHash = await sha256Hex(nextAdminReset);
+      updatePayload.adminResetEncrypted = await encryptWithAdminPublicKey(
+        session.adminPublicKeyB64,
+        nextAdminReset
+      );
+    } else {
+      const prevEditSecret = await decryptWithAdminPrivateKey(
+        session.adminPrivateKeyB64,
+        String(existing.adminEncryptedSecret ?? '')
+      );
+      updatePayload.lastProofReveal = prevEditSecret;
+    }
+
     try {
-      await updateDoc(accountRef, {
-        fullName: clampStr(params.companyName, 200),
-        status: 'active',
-        clientDirectoryId: params.clientDirectoryId,
-        passwordHash,
-        passwordSalt,
-        wrapSalt: wrapped.wrapSalt,
-        wrappedIv: wrapped.wrappedIv,
-        wrappedVaultKey: wrapped.wrappedVaultKey,
-        lastProofReveal: prevEditSecret,
-        editCommitHash: nextCommitHash,
-        adminEncryptedSecret: nextAdminEnc,
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(accountRef, updatePayload);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, accountPath);
     }
@@ -2101,6 +2234,7 @@ export function subscribeClientLedgerBundleCloud(
     clientId: string;
     assignedEmail?: string;
     isAdmin: boolean;
+    yearCover?: string;
   },
   onUpdate: (bundle: CloudWorkspaceBundle) => void,
   onError?: (error: Error) => void
@@ -2110,10 +2244,16 @@ export function subscribeClientLedgerBundleCloud(
   const dirPath = `cloudSpaces/${session.spaceId}/clientDirectories/${cleanId}`;
   const entriesPath = `${dirPath}/ledgerEntries`;
   const tinsPath = `${dirPath}/tinDirectory`;
+  const targetYear =
+    params.yearCover && /^\d{4}$/.test(params.yearCover.trim())
+      ? params.yearCover.trim()
+      : '';
 
   let dirReady = false;
   let entriesReady = false;
   let tinsReady = false;
+  let usingFallback = false;
+  let unsubFallback: Unsubscribe | null = null;
 
   let dirData: DocumentData = {};
   let allEntries: LedgerRow[] = [];
@@ -2139,6 +2279,22 @@ export function subscribeClientLedgerBundleCloud(
     });
   };
 
+  const attachLegacyEntriesListener = () => {
+    if (usingFallback) return;
+    usingFallback = true;
+    unsubFallback = onSnapshot(
+      query(collection(db, entriesPath), where('spaceId', '==', session.spaceId), limit(2000)),
+      (snap) => {
+        allEntries = snap.docs
+          .map((d) => mapLedgerDoc(d.id, d.data()))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        entriesReady = true;
+        emitIfReady();
+      },
+      (err) => reportSnapshotError(err, OperationType.LIST, entriesPath, onError)
+    );
+  };
+
   const unsubDir = onSnapshot(
     doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', cleanId),
     (snap) => {
@@ -2149,16 +2305,37 @@ export function subscribeClientLedgerBundleCloud(
     (err) => reportSnapshotError(err, OperationType.GET, dirPath, onError)
   );
 
+  const entriesQuery = targetYear
+    ? query(
+        collection(db, entriesPath),
+        where('spaceId', '==', session.spaceId),
+        where('filingYear', '==', targetYear),
+        limit(2000)
+      )
+    : query(collection(db, entriesPath), where('spaceId', '==', session.spaceId), limit(2000));
+
   const unsubEntries = onSnapshot(
-    query(collection(db, entriesPath), where('spaceId', '==', session.spaceId), limit(2000)),
+    entriesQuery,
     (snap) => {
-      allEntries = snap.docs
-        .map((d) => mapLedgerDoc(d.id, d.data()))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      entriesReady = true;
-      emitIfReady();
+      if (targetYear && snap.empty && !usingFallback) {
+        // Legacy docs created before filingYear existed won't match the year filter
+        attachLegacyEntriesListener();
+        return;
+      }
+      if (!usingFallback) {
+        allEntries = snap.docs
+          .map((d) => mapLedgerDoc(d.id, d.data()))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        entriesReady = true;
+        emitIfReady();
+      }
     },
-    (err) => reportSnapshotError(err, OperationType.LIST, entriesPath, onError)
+    () => {
+      // Missing composite index or legacy query failure: fall back safely
+      if (targetYear && !usingFallback) {
+        attachLegacyEntriesListener();
+      }
+    }
   );
 
   const unsubTins = onSnapshot(
@@ -2174,6 +2351,7 @@ export function subscribeClientLedgerBundleCloud(
   return () => {
     unsubDir();
     unsubEntries();
+    unsubFallback?.();
     unsubTins();
   };
 }
@@ -2289,8 +2467,8 @@ export async function upsertLedgerRowsCloud(params: {
       }
     }
   } else {
-    for (let i = 0; i < normalizedRows.length; i += 400) {
-      const chunk = normalizedRows.slice(i, i + 400);
+    for (let i = 0; i < normalizedRows.length; i += 450) {
+      const chunk = normalizedRows.slice(i, i + 450);
       const batch = writeBatch(db);
       for (const r of chunk) {
         const ref = doc(db, entriesPath, r.id);
@@ -2881,3 +3059,748 @@ export async function deleteVaultFileCloud(clientId: string, fileId: string): Pr
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+// ----------------------------------------------------------------------------
+// Self-Registration Intake & Firm Admin Approval Queue
+// ----------------------------------------------------------------------------
+
+function mapRegistrationRequestDoc(id: string, data: DocumentData): RegistrationRequest {
+  const statusRaw = String(data.status ?? 'pending');
+  const status: RegistrationRequest['status'] =
+    statusRaw === 'approved' || statusRaw === 'rejected' ? statusRaw : 'pending';
+  return {
+    id,
+    accountId: String(data.accountId ?? id),
+    username: String(data.username ?? ''),
+    companyName: String(data.companyName ?? ''),
+    tradeName: String(data.tradeName ?? ''),
+    tin: String(data.tin ?? ''),
+    rdoCode: String(data.rdoCode ?? ''),
+    taxClassification: data.taxClassification === 'NON_VAT' ? 'NON_VAT' : 'VAT',
+    contactInfo: String(data.contactInfo ?? ''),
+    status,
+    rejectionReason: String(data.rejectionReason ?? ''),
+    assignedClientDirectoryId: data.assignedClientDirectoryId
+      ? String(data.assignedClientDirectoryId)
+      : null,
+    acceptedTermsAt: String(data.acceptedTermsAt ?? ''),
+    acceptedTermsVersion: String(data.acceptedTermsVersion ?? TERMS_VERSION),
+    reviewedBy: data.reviewedBy ? String(data.reviewedBy) : null,
+    reviewedAt: data.reviewedAt ? String(data.reviewedAt) : null,
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+}
+
+export async function registerBusinessAccountCloud(
+  input: BusinessRegistrationInput
+): Promise<UserProfile> {
+  const cleanUsername = clampStr(normalizeAccountUsername(input.email), 160);
+  if (!cleanUsername || cleanUsername.length < 3) {
+    throw new Error('Enter a valid email or username.');
+  }
+  const accountId = await computePortalAccountId(cleanUsername);
+  const existingAcct = await getDoc(doc(db, 'portalAccounts', accountId));
+  if (existingAcct.exists()) {
+    throw new Error('An account with that email or username already exists.');
+  }
+  const existingReq = await getDoc(doc(db, 'registrationRequests', accountId));
+  if (existingReq.exists()) {
+    throw new Error('A registration request for that email or username is already submitted.');
+  }
+
+  const { hash: passwordHash, salt: passwordSalt } = await hashPassword(input.password);
+  const editSecret = randomHex(32);
+  const editCommitHash = await sha256Hex(editSecret);
+  const wrapped = await encryptSecretWithPassword(
+    JSON.stringify({
+      clientDirectoryId: null,
+      editSecret,
+    } satisfies WrappedAccountSecrets),
+    input.password
+  );
+  const acceptedTermsAt = new Date().toISOString();
+  const formattedTin = input.tin ? formatTin(input.tin) : '';
+
+  try {
+    await setDoc(doc(db, 'pendingCredentials', accountId), {
+      accountId,
+      username: cleanUsername,
+      passwordHash,
+      passwordSalt,
+      wrapSalt: wrapped.wrapSalt,
+      wrappedIv: wrapped.wrappedIv,
+      wrappedVaultKey: wrapped.wrappedVaultKey,
+      editCommitHash,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `pendingCredentials/${accountId}`);
+  }
+
+  try {
+    await setDoc(doc(db, 'registrationRequests', accountId), {
+      accountId,
+      queueScope: 'npb_firm_intake',
+      username: cleanUsername,
+      companyName: clampStr(input.companyName, 200),
+      tradeName: clampStr(input.tradeName, 200),
+      tin: clampStr(formattedTin, 32),
+      rdoCode: clampStr(input.rdoCode, 24),
+      taxClassification: input.taxClassification === 'NON_VAT' ? 'NON_VAT' : 'VAT',
+      contactInfo: clampStr(input.contactInfo, 120),
+      status: 'pending',
+      rejectionReason: '',
+      assignedClientDirectoryId: null,
+      acceptedTermsAt,
+      acceptedTermsVersion: TERMS_VERSION,
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `registrationRequests/${accountId}`);
+  }
+
+  return {
+    id: accountId,
+    email: cleanUsername,
+    fullName: input.companyName,
+    role: 'client',
+    status: 'pending',
+    clientDirectoryId: null,
+    companyName: input.companyName,
+    tradeName: input.tradeName,
+    tin: formattedTin,
+    rdoCode: input.rdoCode,
+    taxClassification: input.taxClassification,
+    contactInfo: input.contactInfo,
+    rejectionReason: '',
+    acceptedTermsAt,
+    acceptedTermsVersion: TERMS_VERSION,
+    createdAt: acceptedTermsAt,
+    updatedAt: acceptedTermsAt,
+  };
+}
+
+export function subscribeRegistrationRequestsCloud(
+  onData: (requests: RegistrationRequest[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    onData([]);
+    return () => undefined;
+  }
+  const path = 'registrationRequests';
+  const q = query(
+    collection(db, path),
+    where('queueScope', '==', 'npb_firm_intake'),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => mapRegistrationRequestDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onData(sorted);
+    },
+    (err) => reportSnapshotError(err, OperationType.LIST, path, onError)
+  );
+}
+
+export async function approveRegistrationRequestCloud(params: {
+  request: RegistrationRequest;
+  clientDirectoryId?: string;
+  initialPassword?: string;
+}): Promise<{ clientDirectoryId: string; createdDirectory: boolean }> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    throw new Error('Only the firm administrator can approve registrations.');
+  }
+  const cleanUsername = clampStr(normalizeAccountUsername(params.request.username), 160);
+  const overridePassword = params.initialPassword?.trim() ?? '';
+  const adminUid = sanitizeDocId(session.user.id, 'admin');
+  const nowIso = new Date().toISOString();
+  const providedDirId = params.clientDirectoryId?.trim() ?? '';
+
+  let targetClientId = providedDirId ? sanitizeDocId(providedDirId) : '';
+  let createdDirectory = false;
+
+  if (overridePassword) {
+    if (!targetClientId) {
+      const created = await createClientDirectoryCloud({
+        companyName: params.request.companyName,
+        tradeName: params.request.tradeName,
+        tin: params.request.tin,
+        rdoCode: params.request.rdoCode,
+        taxClassification: params.request.taxClassification,
+        assignLogin: true,
+        email: cleanUsername,
+        password: overridePassword,
+        adminUid,
+      });
+      targetClientId = created.directory.id;
+      createdDirectory = true;
+    } else {
+      await assignClientCredentialsCloud({
+        clientDirectoryId: targetClientId,
+        companyName: params.request.companyName,
+        email: cleanUsername,
+        password: overridePassword,
+      });
+    }
+  } else {
+    const accountId = params.request.accountId;
+    const credSnap = await getDoc(doc(db, 'pendingCredentials', accountId));
+    if (!credSnap.exists()) {
+      throw new Error(
+        'Registered password credentials were not found. Choose "Set / Reset Password" to complete approval.'
+      );
+    }
+    const cred = credSnap.data();
+    const hasWrappedKey =
+      Boolean(cred.wrapSalt) &&
+      Boolean(cred.wrappedIv) &&
+      Boolean(cred.wrappedVaultKey) &&
+      Boolean(cred.editCommitHash);
+    if (!hasWrappedKey) {
+      throw new Error(
+        'This earlier registration predates automatic password activation. Choose "Set / Reset Password" to approve it.'
+      );
+    }
+
+    const accountRef = doc(db, 'portalAccounts', accountId);
+    const existingAcctSnap = await getDoc(accountRef);
+    if (existingAcctSnap.exists()) {
+      const existingData = existingAcctSnap.data();
+      if (
+        existingData.status === 'active' &&
+        existingData.clientDirectoryId &&
+        (!targetClientId || existingData.clientDirectoryId !== targetClientId)
+      ) {
+        throw new Error(
+          `Username "${cleanUsername}" is already assigned to another client directory.`
+        );
+      }
+      throw new Error(
+        'An account record already exists for this username. Choose "Set / Reset Password" to reassign it.'
+      );
+    }
+
+    if (!targetClientId) {
+      const created = await createClientDirectoryCloud({
+        companyName: params.request.companyName,
+        tradeName: params.request.tradeName,
+        tin: params.request.tin,
+        rdoCode: params.request.rdoCode,
+        taxClassification: params.request.taxClassification,
+        assignLogin: false,
+        adminUid,
+      });
+      targetClientId = created.directory.id;
+      createdDirectory = true;
+    }
+
+    const adminResetSecret = randomHex(32);
+    const adminCommitHash = await sha256Hex(adminResetSecret);
+    const adminResetEncrypted = await encryptWithAdminPublicKey(
+      session.adminPublicKeyB64,
+      adminResetSecret
+    );
+
+    const accountPath = `portalAccounts/${accountId}`;
+    try {
+      await setDoc(accountRef, {
+        accountId,
+        username: cleanUsername,
+        fullName: clampStr(params.request.companyName, 200),
+        role: 'client',
+        status: 'active',
+        clientDirectoryId: targetClientId,
+        spaceId: session.spaceId,
+        passwordHash: String(cred.passwordHash ?? ''),
+        passwordSalt: String(cred.passwordSalt ?? ''),
+        wrapSalt: String(cred.wrapSalt ?? ''),
+        wrappedIv: String(cred.wrappedIv ?? ''),
+        wrappedVaultKey: String(cred.wrappedVaultKey ?? ''),
+        editCommitHash: String(cred.editCommitHash ?? ''),
+        adminEncryptedSecret: 'PENDING_FIRST_LOGIN',
+        adminCommitHash,
+        adminResetEncrypted,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (createdDirectory) {
+        await deleteDoc(
+          doc(db, 'cloudSpaces', session.spaceId, 'clientDirectories', targetClientId)
+        ).catch(() => undefined);
+      }
+      handleFirestoreError(err, OperationType.CREATE, accountPath);
+    }
+
+    const dirPath = `cloudSpaces/${session.spaceId}/clientDirectories/${targetClientId}`;
+    try {
+      await updateDoc(doc(db, dirPath), {
+        assignedEmail: cleanUsername,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, dirPath);
+    }
+
+    if (!createdDirectory) {
+      const subcollections = ['ledgerEntries', 'tinDirectory', 'vaultFiles'] as const;
+      for (const sub of subcollections) {
+        const subPath = `${dirPath}/${sub}`;
+        try {
+          const snap = await getDocs(
+            query(collection(db, subPath), where('spaceId', '==', session.spaceId))
+          );
+          for (let i = 0; i < snap.docs.length; i += 400) {
+            const batch = writeBatch(db);
+            snap.docs.slice(i, i + 400).forEach((d) => {
+              batch.update(d.ref, {
+                assignedEmail: cleanUsername,
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await batch.commit();
+          }
+          if (sub === 'vaultFiles') {
+            for (const vfDoc of snap.docs) {
+              const chunksPath = `${subPath}/${vfDoc.id}/chunks`;
+              const chunksSnap = await getDocs(
+                query(collection(db, chunksPath), where('spaceId', '==', session.spaceId))
+              );
+              for (let i = 0; i < chunksSnap.docs.length; i += 400) {
+                const batch = writeBatch(db);
+                chunksSnap.docs.slice(i, i + 400).forEach((cd) => {
+                  batch.update(cd.ref, {
+                    assignedEmail: cleanUsername,
+                    updatedAt: serverTimestamp(),
+                  });
+                });
+                await batch.commit();
+              }
+            }
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, subPath);
+        }
+      }
+    }
+  }
+
+  const path = `registrationRequests/${params.request.accountId}`;
+  try {
+    await updateDoc(doc(db, 'registrationRequests', params.request.accountId), {
+      status: 'approved',
+      rejectionReason: '',
+      assignedClientDirectoryId: targetClientId,
+      reviewedBy: adminUid,
+      reviewedAt: nowIso,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+
+  return { clientDirectoryId: targetClientId, createdDirectory };
+}
+
+export async function rejectRegistrationRequestCloud(params: {
+  request: RegistrationRequest;
+  reason: string;
+}): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    throw new Error('Only the firm administrator can reject registrations.');
+  }
+  const nowIso = new Date().toISOString();
+  const path = `registrationRequests/${params.request.accountId}`;
+  try {
+    await updateDoc(doc(db, 'registrationRequests', params.request.accountId), {
+      status: 'rejected',
+      rejectionReason: clampStr(params.reason, 400),
+      assignedClientDirectoryId: null,
+      reviewedBy: sanitizeDocId(session.user.id, 'admin'),
+      reviewedAt: nowIso,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Password Reset Request Queue (Admin-Approved)
+// ---------------------------------------------------------------------------
+
+function mapPasswordResetRequestDoc(id: string, data: DocumentData): PasswordResetRequest {
+  const rawStatus = String(data.status ?? 'pending');
+  const status: PasswordResetRequest['status'] =
+    rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+  return {
+    id,
+    requestId: String(data.requestId ?? id),
+    accountId: String(data.accountId ?? ''),
+    username: String(data.username ?? ''),
+    note: String(data.note ?? ''),
+    status,
+    rejectionReason: String(data.rejectionReason ?? ''),
+    reviewedBy: data.reviewedBy ? String(data.reviewedBy) : null,
+    reviewedAt: data.reviewedAt ? String(data.reviewedAt) : null,
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+}
+
+export async function submitPasswordResetRequestCloud(params: {
+  username: string;
+  newPassword: string;
+  note?: string;
+}): Promise<PasswordResetRequest> {
+  const cleanUsername = clampStr(normalizeAccountUsername(params.username), 160);
+  if (!cleanUsername || cleanUsername.length < 2) {
+    throw new Error('Enter your registered username or email.');
+  }
+  const accountId = await computePortalAccountId(cleanUsername);
+  if (accountId === BOOTSTRAPPED_ADMIN_ACCOUNT_ID) {
+    throw new Error(
+      'Password reset requests for the firm administrator account are not allowed here.'
+    );
+  }
+  if (!params.newPassword || params.newPassword.length < 8) {
+    throw new Error('New password must be at least 8 characters.');
+  }
+
+  const requestId = `rst_${randomHex(32)}`;
+  const { hash: passwordHash, salt: passwordSalt } = await hashPassword(params.newPassword);
+  const editSecret = randomHex(32);
+  const editCommitHash = await sha256Hex(editSecret);
+  const wrapped = await encryptSecretWithPassword(
+    JSON.stringify({
+      clientDirectoryId: null,
+      editSecret,
+    } satisfies WrappedAccountSecrets),
+    params.newPassword
+  );
+  const cleanNote = clampStr(params.note ?? '', 300);
+  const nowIso = new Date().toISOString();
+  const path = `passwordResetRequests/${requestId}`;
+
+  try {
+    await setDoc(doc(db, 'passwordResetRequests', requestId), {
+      requestId,
+      queueScope: 'npb_firm_intake',
+      accountId,
+      username: cleanUsername,
+      note: cleanNote,
+      passwordHash,
+      passwordSalt,
+      wrapSalt: wrapped.wrapSalt,
+      wrappedIv: wrapped.wrappedIv,
+      wrappedVaultKey: wrapped.wrappedVaultKey,
+      editCommitHash,
+      status: 'pending',
+      rejectionReason: '',
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  return {
+    id: requestId,
+    requestId,
+    accountId,
+    username: cleanUsername,
+    note: cleanNote,
+    status: 'pending',
+    rejectionReason: '',
+    reviewedBy: null,
+    reviewedAt: null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export function subscribePasswordResetRequestsCloud(
+  onData: (requests: PasswordResetRequest[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    onData([]);
+    return () => undefined;
+  }
+  const path = 'passwordResetRequests';
+  const q = query(
+    collection(db, path),
+    where('queueScope', '==', 'npb_firm_intake'),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => mapPasswordResetRequestDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onData(sorted);
+    },
+    (err) => reportSnapshotError(err, OperationType.LIST, path, onError)
+  );
+}
+
+export async function approvePasswordResetRequestCloud(params: {
+  request: PasswordResetRequest;
+  overridePassword?: string;
+}): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin' || !session.adminPrivateKeyB64) {
+    throw new Error('Only the firm administrator can approve password reset requests.');
+  }
+  if (params.request.accountId === BOOTSTRAPPED_ADMIN_ACCOUNT_ID) {
+    throw new Error('Cannot reset the firm administrator account through this queue.');
+  }
+
+  const reqPath = `passwordResetRequests/${params.request.requestId}`;
+  const reqSnap = await getDoc(doc(db, 'passwordResetRequests', params.request.requestId));
+  if (!reqSnap.exists()) {
+    throw new Error('Password reset request was not found.');
+  }
+  const reqData = reqSnap.data();
+
+  const accountId = String(reqData.accountId ?? params.request.accountId);
+  const accountPath = `portalAccounts/${accountId}`;
+  const accountRef = doc(db, 'portalAccounts', accountId);
+  const accountSnap = await getDoc(accountRef);
+  if (!accountSnap.exists()) {
+    throw new Error(
+      `No active account found for "${params.request.username}". Check the username or reject this request.`
+    );
+  }
+  const acct = accountSnap.data();
+  const role = String(acct.role ?? '');
+  if (role === 'admin') {
+    throw new Error('Cannot reset an administrator account through this queue.');
+  }
+
+  // Verify account belongs to this firm's space (clients share session.spaceId; staff are indexed under staffAccounts)
+  if (role === 'client') {
+    if (String(acct.spaceId ?? '') !== session.spaceId) {
+      throw new Error('This client account does not belong to your workspace.');
+    }
+    if (!acct.clientDirectoryId) {
+      throw new Error(
+        'This client account has no assigned directory (it may be revoked). Reassign it from the client directory first.'
+      );
+    }
+  } else if (role === 'staff') {
+    const staffIdxSnap = await getDoc(
+      doc(db, 'cloudSpaces', session.spaceId, 'staffAccounts', accountId)
+    );
+    if (!staffIdxSnap.exists()) {
+      throw new Error('This staff account is not registered in your firm directory.');
+    }
+  } else {
+    throw new Error('Unsupported account role for password reset.');
+  }
+
+  const cleanOverride = params.overridePassword?.trim() ?? '';
+  if (cleanOverride && cleanOverride.length < 8) {
+    throw new Error('Replacement password must be at least 8 characters.');
+  }
+
+  const canUseAdminProof =
+    Boolean(acct.adminCommitHash && acct.adminResetEncrypted) &&
+    String(acct.adminEncryptedSecret ?? '') === 'PENDING_FIRST_LOGIN';
+
+  if (cleanOverride) {
+    if (role === 'client') {
+      await assignClientCredentialsCloud({
+        clientDirectoryId: String(acct.clientDirectoryId),
+        companyName: String(acct.fullName ?? params.request.username),
+        email: String(acct.username ?? params.request.username),
+        password: cleanOverride,
+      });
+    } else {
+      const nextEditSecret = randomHex(32);
+      const nextCommitHash = await sha256Hex(nextEditSecret);
+      const nextAdminEnc = await encryptWithAdminPublicKey(
+        session.adminPublicKeyB64,
+        nextEditSecret
+      );
+      const { hash: passwordHash, salt: passwordSalt } = await hashPassword(cleanOverride);
+      const wrapped = await encryptSecretWithPassword(
+        JSON.stringify({
+          spaceId: String(acct.spaceId),
+          clientDirectoryId: null,
+          editSecret: nextEditSecret,
+        } satisfies WrappedAccountSecrets),
+        cleanOverride
+      );
+
+      if (canUseAdminProof) {
+        const prevAdminSecret = await decryptWithAdminPrivateKey(
+          session.adminPrivateKeyB64,
+          String(acct.adminResetEncrypted ?? '')
+        );
+        const nextAdminReset = randomHex(32);
+        const nextAdminCommitHash = await sha256Hex(nextAdminReset);
+        const nextAdminResetEnc = await encryptWithAdminPublicKey(
+          session.adminPublicKeyB64,
+          nextAdminReset
+        );
+        await updateDoc(accountRef, {
+          status: 'active',
+          passwordHash,
+          passwordSalt,
+          wrapSalt: wrapped.wrapSalt,
+          wrappedIv: wrapped.wrappedIv,
+          wrappedVaultKey: wrapped.wrappedVaultKey,
+          lastAdminProofReveal: prevAdminSecret,
+          adminCommitHash: nextAdminCommitHash,
+          adminResetEncrypted: nextAdminResetEnc,
+          editCommitHash: nextCommitHash,
+          adminEncryptedSecret: nextAdminEnc,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const prevSecret = await decryptWithAdminPrivateKey(
+          session.adminPrivateKeyB64,
+          String(acct.adminEncryptedSecret ?? '')
+        );
+        await updateDoc(accountRef, {
+          status: 'active',
+          passwordHash,
+          passwordSalt,
+          wrapSalt: wrapped.wrapSalt,
+          wrappedIv: wrapped.wrappedIv,
+          wrappedVaultKey: wrapped.wrappedVaultKey,
+          lastProofReveal: prevSecret,
+          editCommitHash: nextCommitHash,
+          adminEncryptedSecret: nextAdminEnc,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } else {
+    // Keep the user's submitted requested password: seal their spaceId automatically on next sign-in.
+    const nextAdminReset = randomHex(32);
+    const nextAdminCommitHash = await sha256Hex(nextAdminReset);
+    const nextAdminResetEnc = await encryptWithAdminPublicKey(
+      session.adminPublicKeyB64,
+      nextAdminReset
+    );
+    const sharedUpdate = {
+      status: 'active',
+      passwordHash: String(reqData.passwordHash ?? ''),
+      passwordSalt: String(reqData.passwordSalt ?? ''),
+      wrapSalt: String(reqData.wrapSalt ?? ''),
+      wrappedIv: String(reqData.wrappedIv ?? ''),
+      wrappedVaultKey: String(reqData.wrappedVaultKey ?? ''),
+      editCommitHash: String(reqData.editCommitHash ?? ''),
+      adminEncryptedSecret: 'PENDING_FIRST_LOGIN',
+      adminCommitHash: nextAdminCommitHash,
+      adminResetEncrypted: nextAdminResetEnc,
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      if (canUseAdminProof) {
+        const prevAdminSecret = await decryptWithAdminPrivateKey(
+          session.adminPrivateKeyB64,
+          String(acct.adminResetEncrypted ?? '')
+        );
+        await updateDoc(accountRef, {
+          ...sharedUpdate,
+          lastAdminProofReveal: prevAdminSecret,
+        });
+      } else {
+        const prevSecret = await decryptWithAdminPrivateKey(
+          session.adminPrivateKeyB64,
+          String(acct.adminEncryptedSecret ?? '')
+        );
+        await updateDoc(accountRef, {
+          ...sharedUpdate,
+          lastProofReveal: prevSecret,
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, accountPath);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'passwordResetRequests', params.request.requestId), {
+      status: 'approved',
+      rejectionReason: '',
+      reviewedBy: sanitizeDocId(session.user.id, 'admin'),
+      reviewedAt: nowIso,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, reqPath);
+  }
+}
+
+export async function rejectPasswordResetRequestCloud(params: {
+  request: PasswordResetRequest;
+  reason: string;
+}): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    throw new Error('Only the firm administrator can reject password reset requests.');
+  }
+  const nowIso = new Date().toISOString();
+  const path = `passwordResetRequests/${params.request.requestId}`;
+  try {
+    await updateDoc(doc(db, 'passwordResetRequests', params.request.requestId), {
+      status: 'rejected',
+      rejectionReason: clampStr(params.reason, 400),
+      reviewedBy: sanitizeDocId(session.user.id, 'admin'),
+      reviewedAt: nowIso,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteRegistrationRequestCloud(accountId: string): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    throw new Error('Only the firm administrator can delete registration records.');
+  }
+  const path = `registrationRequests/${accountId}`;
+  try {
+    await deleteDoc(doc(db, 'registrationRequests', accountId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function deletePasswordResetRequestCloud(requestId: string): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin') {
+    throw new Error('Only the firm administrator can delete password reset requests.');
+  }
+  const path = `passwordResetRequests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'passwordResetRequests', requestId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+

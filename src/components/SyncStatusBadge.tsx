@@ -1,15 +1,17 @@
 import React from 'react';
-import { AlertCircle, Cloud, RefreshCw } from 'lucide-react';
+import { AlertCircle, Cloud, CloudOff, RefreshCw } from 'lucide-react';
 import type { SyncStatus } from '@/lib/supabase';
 
 interface SyncStatusBadgeProps {
   status: SyncStatus;
+  pendingCount?: number;
   errorMessage?: string;
   onRetry?: () => void;
 }
 
 export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
   status,
+  pendingCount = 0,
   errorMessage,
   onRetry,
 }) => {
@@ -20,16 +22,29 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
         className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#BBD6F2] bg-[#EBF3FC]/90 px-2.5 sm:px-3 text-[11px] sm:text-xs font-medium text-[#0B4DA2] whitespace-nowrap shrink-0"
       >
         <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" />
-        <span>Syncing...</span>
+        <span>Syncing</span>
+      </span>
+    );
+  }
+
+  if (status === 'offline') {
+    return (
+      <span
+        title="Device is offline — queued changes will sync automatically when reconnected"
+        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-100 px-2.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0"
+      >
+        <CloudOff className="h-3.5 w-3.5 text-slate-600 shrink-0" />
+        <span>Offline{pendingCount > 0 ? ` (${pendingCount} pending)` : ''}</span>
       </span>
     );
   }
 
   if (status === 'error') {
+    const label = onRetry ? 'Error (Retry)' : 'Error';
     const content = (
       <>
         <AlertCircle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
-        <span>Sync Error</span>
+        <span>{label}</span>
       </>
     );
 
@@ -63,7 +78,7 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
         className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-amber-200/90 bg-amber-50/90 px-2.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-amber-800 whitespace-nowrap shrink-0"
       >
         <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
-        <span>Local Only</span>
+        <span>Local Only{pendingCount > 0 ? ` (${pendingCount} pending)` : ''}</span>
       </span>
     );
   }

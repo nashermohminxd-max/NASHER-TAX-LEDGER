@@ -80,6 +80,8 @@ export interface AuditIssue {
   code:
     | 'MISSING_TIN'
     | 'INVALID_TIN_LENGTH'
+    | 'PLACEHOLDER_TIN'
+    | 'DUPLICATE_REF'
     | 'MISSING_ADDRESS'
     | 'MISSING_DATE'
     | 'MISSING_MONTH'

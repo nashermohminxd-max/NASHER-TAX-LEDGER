@@ -189,12 +189,19 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
 
   const matchingTotalRowsCount = matchingSalesRows.length + matchingPurchasesRows.length;
 
-  const matchingSalesTotal = useMemo(
-    () => round2(matchingSalesRows.reduce((s, r) => s + (r.total ?? 0), 0)),
-    [matchingSalesRows]
-  );
-  const matchingPurchasesTotal = useMemo(
-    () => round2(matchingPurchasesRows.reduce((s, r) => s + (r.total ?? 0), 0)),
+  const summarizeReconciliation = (rows: LedgerRow[]) => {
+    const gross = round2(rows.reduce((s, r) => s + (r.grossOfVat ?? 0), 0));
+    const net = round2(rows.reduce((s, r) => s + (r.netOfVat ?? 0), 0));
+    const vat = round2(rows.reduce((s, r) => s + (r.vat ?? 0), 0));
+    const nonVat = round2(rows.reduce((s, r) => s + (r.nonVatExempt ?? 0), 0));
+    const grossInclVat = round2(gross + nonVat);
+    const netPlusNonVat = round2(net + nonVat);
+    return { gross, net, vat, nonVat, grossInclVat, netPlusNonVat };
+  };
+
+  const salesRecon = useMemo(() => summarizeReconciliation(matchingSalesRows), [matchingSalesRows]);
+  const purchasesRecon = useMemo(
+    () => summarizeReconciliation(matchingPurchasesRows),
     [matchingPurchasesRows]
   );
 
@@ -345,7 +352,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
 
           {/* Format, Sheet Mode & Year Row */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-3">
               <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                 Export Format
               </label>
@@ -353,7 +360,7 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectFormat('XLSX')}
-                  className={`inline-flex h-full items-center justify-center rounded-lg px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full items-center justify-center rounded-lg px-2.5 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
                     format === 'XLSX'
                       ? 'bg-[#18181B] text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -364,29 +371,28 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
               </div>
             </div>
 
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-7">
               <label className="block text-[11px] font-semibold uppercase tracking-wide leading-normal text-slate-500 mb-1.5">
                 Workbook Sheets
               </label>
-              <div className="grid h-10 sm:h-9 grid-cols-3 rounded-xl border border-slate-200 bg-[#F4F8FD] p-0.5">
+              <div className="flex h-10 sm:h-9 items-stretch rounded-xl border border-slate-200 bg-[#F4F8FD] p-0.5 gap-0.5 overflow-x-auto">
                 <button
                   type="button"
                   onClick={() => handleSelectScope('CONSOLIDATED')}
                   title="One .xlsx file with SALES and PURCHASES on separate sheets"
-                  className={`inline-flex h-full items-center justify-center gap-1 rounded-lg px-1 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full flex-1 items-center justify-center gap-1 rounded-lg px-2.5 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     exportScope === 'CONSOLIDATED'
                       ? 'bg-[#0B4DA2] text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <Layers className="h-3 w-3 shrink-0 hidden sm:inline" />
-                  <span className="hidden sm:inline">Both (2 Sheets)</span>
-                  <span className="sm:hidden">Both Sheets</span>
+                  <Layers className="h-3 w-3 shrink-0" />
+                  <span>Both (2 Sheets)</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSelectScope('SALES')}
-                  className={`inline-flex h-full items-center justify-center rounded-lg px-1 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full flex-1 items-center justify-center rounded-lg px-2.5 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     exportScope === 'SALES'
                       ? 'bg-[#0B4DA2] text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -397,14 +403,13 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectScope('PURCHASES')}
-                  className={`inline-flex h-full items-center justify-center rounded-lg px-1 sm:px-2 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex h-full flex-1 items-center justify-center rounded-lg px-2.5 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     exportScope === 'PURCHASES'
                       ? 'bg-[#0B4DA2] text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <span className="hidden sm:inline">PURCHASES ({purchasesRows.length})</span>
-                  <span className="sm:hidden">EXP ({purchasesRows.length})</span>
+                  PURCHASES ({purchasesRows.length})
                 </button>
               </div>
             </div>
@@ -603,8 +608,8 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                 </div>
               </div>
 
-              {/* Export Preview Summary */}
-              <div className="rounded-xl border border-slate-200 bg-[#F4F8FD] px-3.5 py-2.5 text-xs leading-normal space-y-1">
+              {/* Export Preview Summary & VAT Reconciliation */}
+              <div className="rounded-xl border border-slate-200 bg-[#F4F8FD] px-3.5 py-3 text-xs leading-normal space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-slate-900 break-words">
                     {exportScope === 'CONSOLIDATED'
@@ -614,12 +619,60 @@ export const ExportMonthModal: React.FC<ExportMonthModalProps> = ({
                   </span>
                   <span className="tabular-nums-mono font-bold text-[#0B4DA2]">
                     {exportScope === 'CONSOLIDATED'
-                      ? `Sales: ${matchingSalesRows.length} (₱${formatAccounting(matchingSalesTotal)}) · Purchases: ${matchingPurchasesRows.length} (₱${formatAccounting(matchingPurchasesTotal)})`
-                      : `${matchingTotalRowsCount} ${matchingTotalRowsCount === 1 ? 'row' : 'rows'} · ₱${formatAccounting(
-                          exportScope === 'SALES' ? matchingSalesTotal : matchingPurchasesTotal
-                        )}`}
+                      ? `Sales: ${matchingSalesRows.length} · Purchases: ${matchingPurchasesRows.length}`
+                      : `${matchingTotalRowsCount} ${matchingTotalRowsCount === 1 ? 'row' : 'rows'}`}
                   </span>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  {exportScope !== 'PURCHASES' && (
+                    <div className="rounded-lg border border-blue-200/80 bg-white px-2.5 py-2 space-y-0.5 text-[11px]">
+                      <div className="font-semibold text-[#0B4DA2]">SALES Reconciliation</div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Gross incl. VAT (Total)</span>
+                        <span className="tabular-nums-mono font-bold text-slate-900">
+                          ₱{formatAccounting(salesRecon.grossInclVat)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Net + Non-VAT (VAT-Excl.)</span>
+                        <span className="tabular-nums-mono font-semibold text-slate-800">
+                          ₱{formatAccounting(salesRecon.netPlusNonVat)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2 text-[10px] text-slate-500">
+                        <span>Output VAT (12%)</span>
+                        <span className="tabular-nums-mono">₱{formatAccounting(salesRecon.vat)}</span>
+                      </div>
+                    </div>
+                  )}
+                  {exportScope !== 'SALES' && (
+                    <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 space-y-0.5 text-[11px]">
+                      <div className="font-semibold text-slate-800">PURCHASES Reconciliation</div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Gross incl. VAT (Total)</span>
+                        <span className="tabular-nums-mono font-bold text-slate-900">
+                          ₱{formatAccounting(purchasesRecon.grossInclVat)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Net + Non-VAT (VAT-Excl.)</span>
+                        <span className="tabular-nums-mono font-semibold text-slate-800">
+                          ₱{formatAccounting(purchasesRecon.netPlusNonVat)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2 text-[10px] text-slate-500">
+                        <span>Input VAT (12%)</span>
+                        <span className="tabular-nums-mono">₱{formatAccounting(purchasesRecon.vat)}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-[10px] text-slate-500">
+                  Difference between <strong>Gross incl. VAT</strong> and <strong>Net + Non-VAT</strong> equals the 12% VAT portion. Compare matching bases when reconciling against Ledger/KPI totals.
+                </div>
+
                 {previewFilename && (
                   <div className="text-[11px] leading-normal text-slate-500 break-all tabular-nums-mono">
                     File: {previewFilename}

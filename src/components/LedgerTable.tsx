@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertTriangle,
   Calculator,
@@ -26,6 +27,7 @@ import type {
 import {
   auditRow,
   computeLedgerTotals,
+  findDuplicateCompositeKeys,
   formatAccounting,
   getRowExpectedActual,
   sortMonthsChronologically,
@@ -90,13 +92,25 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
 
   const effectiveMonthFilter = monthCover === 'ALL' ? monthFilter : 'ALL';
 
+  const duplicateIds = useMemo(() => findDuplicateCompositeKeys(rows), [rows]);
+
   const rowAudits = useMemo(() => {
     const map = new Map<string, ReturnType<typeof auditRow>>();
     rows.forEach((r) => {
-      map.set(r.id, auditRow(r, mode));
+      const issues = [...auditRow(r, mode)];
+      if (duplicateIds.has(r.id)) {
+        issues.push({
+          code: 'DUPLICATE_REF',
+          severity: 'warning',
+          field: 'referenceNo',
+          message: 'Possible duplicate (same TIN + Ref No. + Date).',
+          canAutoFix: false,
+        });
+      }
+      map.set(r.id, issues);
     });
     return map;
-  }, [rows, mode]);
+  }, [rows, mode, duplicateIds]);
 
   const totalFlagged = useMemo(() => {
     let count = 0;
@@ -135,6 +149,28 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
   ]);
 
   const filteredTotals = useMemo(() => computeLedgerTotals(filteredRows, mode), [filteredRows, mode]);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const shouldVirtualize = filteredRows.length > 50;
+  const rowVirtualizer = useVirtualizer({
+    count: shouldVirtualize ? filteredRows.length : 0,
+    getScrollElement: () => tableScrollRef.current,
+    estimateSize: () => 44,
+    overscan: 12,
+  });
+  const virtualItems = shouldVirtualize ? rowVirtualizer.getVirtualItems() : [];
+  const paddingTop =
+    shouldVirtualize && virtualItems.length > 0 ? virtualItems[0].start : 0;
+  const paddingBottom =
+    shouldVirtualize && virtualItems.length > 0
+      ? rowVirtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end
+      : 0;
+  const visibleRows = useMemo(
+    () =>
+      shouldVirtualize
+        ? virtualItems.map((vi) => filteredRows[vi.index]).filter(Boolean)
+        : filteredRows,
+    [filteredRows, shouldVirtualize, virtualItems]
+  );
 
   const clearFilters = () => {
     setSearchQuery('');
@@ -529,7 +565,10 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
           )}
 
           {/* Desktop & Grid View */}
-          <div className={`${mobileView === 'CARDS' ? 'hidden md:block' : 'block'} overflow-x-auto ledger-scroll`}>
+          <div
+            ref={tableScrollRef}
+            className={`${mobileView === 'CARDS' ? 'hidden md:block' : 'block'} overflow-auto max-h-[68vh] ledger-scroll`}
+          >
             {mode === 'PURCHASES' ? (
               /* EXACT 22-COLUMN PURCHASES SCHEMA (WITH TWO ADDRESS COLUMNS) */
               <table className="w-full border-collapse text-left text-xs">
@@ -649,7 +688,12 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                 </thead>
 
                 <tbody className="divide-y divide-slate-200">
-                  {filteredRows.map((row) => {
+                  {paddingTop > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={23} style={{ height: paddingTop, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
+                  {visibleRows.map((row) => {
                     const issues = rowAudits.get(row.id) ?? [];
                     const hasError = issues.some((i) => i.severity === 'error');
                     const hasMathFix = issues.some((i) => i.canAutoFix);
@@ -844,6 +888,11 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                       </tr>
                     );
                   })}
+                  {paddingBottom > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={23} style={{ height: paddingBottom, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
                 </tbody>
 
                 <tfoot>
@@ -942,7 +991,12 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                 </thead>
 
                 <tbody className="divide-y divide-slate-200">
-                  {filteredRows.map((row) => {
+                  {paddingTop > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={21} style={{ height: paddingTop, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
+                  {visibleRows.map((row) => {
                     const issues = rowAudits.get(row.id) ?? [];
                     const hasError = issues.some((i) => i.severity === 'error');
                     const hasMathFix = issues.some((i) => i.canAutoFix);
@@ -1143,6 +1197,11 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                       </tr>
                     );
                   })}
+                  {paddingBottom > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={21} style={{ height: paddingBottom, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
                 </tbody>
 
                 <tfoot>

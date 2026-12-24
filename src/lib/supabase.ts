@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-export type SyncStatus = 'synced' | 'syncing' | 'error' | 'local';
+export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error' | 'local';
 
 const PLACEHOLDER_HOSTS = new Set(['your-project-ref.supabase.co', 'example.supabase.co']);
 

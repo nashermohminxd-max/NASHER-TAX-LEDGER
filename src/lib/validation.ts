@@ -21,6 +21,98 @@ export const loginCredentialsSchema = z.object({
     .max(256, 'Password exceeds maximum length.'),
 });
 
+export const TERMS_VERSION = '1.0';
+
+export interface PasswordStrength {
+  score: 0 | 1 | 2 | 3 | 4;
+  label: 'Too weak' | 'Weak' | 'Fair' | 'Strong' | 'Very strong';
+}
+
+export function getPasswordStrength(password: string): PasswordStrength {
+  if (!password) return { score: 0, label: 'Too weak' };
+  let score = 0;
+  if (password.length >= 8) score += 1;
+  if (password.length >= 12) score += 1;
+  if (/[a-z]/.test(password) && /[A-Z]/.test(password)) score += 1;
+  if (/\d/.test(password) && /[^a-zA-Z0-9]/.test(password)) score += 1;
+  const clamped = Math.min(4, score) as 0 | 1 | 2 | 3 | 4;
+  const labels: Record<0 | 1 | 2 | 3 | 4, PasswordStrength['label']> = {
+    0: 'Too weak',
+    1: 'Weak',
+    2: 'Fair',
+    3: 'Strong',
+    4: 'Very strong',
+  };
+  return { score: clamped, label: labels[clamped] };
+}
+
+export const businessRegistrationSchema = z
+  .object({
+    companyName: safeString(200).refine(
+      (s) => s.length >= 2,
+      'Company / taxpayer name is required (at least 2 characters).'
+    ),
+    tradeName: safeString(200).default(''),
+    tin: safeString(32).refine((s) => {
+      if (!s) return true;
+      const digits = s.replace(/\D/g, '');
+      return digits.length === 9 || digits.length === 12;
+    }, 'TIN must be 9 or 12 digits (or leave blank to complete later).'),
+    rdoCode: safeString(24).default(''),
+    taxClassification: z.enum(['VAT', 'NON_VAT']),
+    contactInfo: safeString(120).refine(
+      (s) => s.length >= 3,
+      'Contact number or representative name is required.'
+    ),
+    email: safeString(160).refine(
+      (s) => s.length >= 3 && !/\s/.test(s),
+      'Enter a valid email or username without spaces.'
+    ),
+    password: z
+      .string()
+      .min(8, 'Password must be at least 8 characters.')
+      .max(256, 'Password exceeds maximum length.')
+      .refine(
+        (p) => /[a-zA-Z]/.test(p) && /\d/.test(p),
+        'Password must include at least one letter and one number.'
+      ),
+    confirmPassword: z.string().max(256),
+    acceptedTerms: z.literal(true, {
+      error: 'You must accept the Terms & Conditions and Privacy Policy to register.',
+    }),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: 'Passwords do not match.',
+    path: ['confirmPassword'],
+  });
+
+export const rejectionReasonSchema = safeString(400).refine(
+  (s) => s.length >= 3,
+  'Please enter a brief reason (at least 3 characters).'
+);
+
+export const passwordResetRequestSchema = z
+  .object({
+    username: safeString(160).refine(
+      (s) => s.length >= 2 && !/\s/.test(s),
+      'Enter your registered username or email.'
+    ),
+    newPassword: z
+      .string()
+      .min(8, 'New password must be at least 8 characters.')
+      .max(256, 'Password exceeds maximum length.')
+      .refine(
+        (p) => /[a-zA-Z]/.test(p) && /\d/.test(p),
+        'Password must include at least one letter and one number.'
+      ),
+    confirmPassword: z.string().max(256),
+    note: safeString(300).default(''),
+  })
+  .refine((data) => data.newPassword === data.confirmPassword, {
+    message: 'Passwords do not match.',
+    path: ['confirmPassword'],
+  });
+
 export const changePasswordSchema = z.object({
   userId: safeString(128).refine((s) => s.length >= 1, 'User ID is required.'),
   currentPassword: z.string().min(1, 'Current password is required.').max(256),

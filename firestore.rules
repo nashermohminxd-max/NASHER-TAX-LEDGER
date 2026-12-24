@@ -26,6 +26,10 @@ service cloud.firestore {
       return id is string && id.size() == 69 && id.matches('^acct_[0-9a-f]{64}$');
     }
 
+    function isValidResetRequestId(id) {
+      return id is string && id.size() == 68 && id.matches('^rst_[0-9a-f]{64}$');
+    }
+
     function isValidSpaceId(id) {
       return id is string && id.size() == 67 && id.matches('^cs_[0-9a-f]{64}$');
     }
@@ -109,6 +113,7 @@ service cloud.firestore {
           'accountId', 'username', 'fullName', 'role', 'status', 'clientDirectoryId',
           'spaceId', 'passwordHash', 'passwordSalt', 'wrapSalt', 'wrappedIv',
           'wrappedVaultKey', 'editCommitHash', 'adminEncryptedSecret', 'lastProofReveal',
+          'adminCommitHash', 'adminResetEncrypted', 'lastAdminProofReveal',
           'createdAt', 'updatedAt'
         ])
         && data.accountId == accountId
@@ -126,6 +131,9 @@ service cloud.firestore {
         && isValidHex64(data.editCommitHash)
         && isReqStr(data.adminEncryptedSecret, 1, 2048)
         && (!('lastProofReveal' in data) || isValidHex64(data.lastProofReveal))
+        && (!('adminCommitHash' in data) || isValidHex64(data.adminCommitHash))
+        && (!('adminResetEncrypted' in data) || isReqStr(data.adminResetEncrypted, 1, 2048))
+        && (!('lastAdminProofReveal' in data) || isValidHex64(data.lastAdminProofReveal))
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -198,7 +206,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'spaceId', 'clientDirectoryId', 'assignedEmail', 'splitGroupId', 'entryKind', 'auditStatus', 'auditNote',
-          'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
+          'date', 'month', 'filingYear', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
           'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
           'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
           'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',
@@ -210,6 +218,7 @@ service cloud.firestore {
         && data.clientDirectoryId == clientId
         && isStr(data.assignedEmail, 160)
         && (!('splitGroupId' in data) || data.splitGroupId == null || isStr(data.splitGroupId, 128))
+        && (!('filingYear' in data) || data.filingYear == null || isStr(data.filingYear, 16))
         && data.entryKind in ['SALES', 'PURCHASES', 'EXPENSE']
         && data.auditStatus in ['PENDING', 'APPROVED', 'FLAGGED']
         && isStr(data.auditNote, 500)
@@ -349,6 +358,93 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidPendingCredential(data, accountId) {
+      return data.keys().hasAll([
+          'accountId', 'username', 'passwordHash', 'passwordSalt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'accountId', 'username', 'passwordHash', 'passwordSalt',
+          'wrapSalt', 'wrappedIv', 'wrappedVaultKey', 'editCommitHash',
+          'createdAt', 'updatedAt'
+        ])
+        && data.accountId == accountId
+        && isReqStr(data.username, 2, 160)
+        && isReqStr(data.passwordHash, 1, 256)
+        && isReqStr(data.passwordSalt, 1, 128)
+        && (!('wrapSalt' in data) || isReqStr(data.wrapSalt, 1, 128))
+        && (!('wrappedIv' in data) || isReqStr(data.wrappedIv, 1, 128))
+        && (!('wrappedVaultKey' in data) || isReqStr(data.wrappedVaultKey, 1, 8192))
+        && (!('editCommitHash' in data) || isValidHex64(data.editCommitHash))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidRegistrationRequest(data, accountId) {
+      return data.keys().hasAll([
+          'accountId', 'queueScope', 'username', 'companyName', 'tradeName', 'tin', 'rdoCode',
+          'taxClassification', 'contactInfo', 'status', 'rejectionReason',
+          'assignedClientDirectoryId', 'acceptedTermsAt', 'acceptedTermsVersion',
+          'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'accountId', 'queueScope', 'username', 'companyName', 'tradeName', 'tin', 'rdoCode',
+          'taxClassification', 'contactInfo', 'status', 'rejectionReason',
+          'assignedClientDirectoryId', 'acceptedTermsAt', 'acceptedTermsVersion',
+          'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.accountId == accountId
+        && data.queueScope == 'npb_firm_intake'
+        && isReqStr(data.username, 2, 160)
+        && isReqStr(data.companyName, 2, 200)
+        && isStr(data.tradeName, 200)
+        && isStr(data.tin, 32)
+        && isStr(data.rdoCode, 24)
+        && data.taxClassification in ['VAT', 'NON_VAT']
+        && isReqStr(data.contactInfo, 3, 120)
+        && data.status in ['pending', 'approved', 'rejected']
+        && isStr(data.rejectionReason, 400)
+        && (data.assignedClientDirectoryId == null || isValidId(data.assignedClientDirectoryId))
+        && isReqStr(data.acceptedTermsAt, 10, 64)
+        && data.acceptedTermsVersion == '1.0'
+        && (data.reviewedBy == null || isValidId(data.reviewedBy))
+        && (data.reviewedAt == null || isStr(data.reviewedAt, 64))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPasswordResetRequest(data, requestId) {
+      return data.keys().hasAll([
+          'requestId', 'queueScope', 'accountId', 'username', 'note',
+          'passwordHash', 'passwordSalt', 'wrapSalt', 'wrappedIv',
+          'wrappedVaultKey', 'editCommitHash', 'status', 'rejectionReason',
+          'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId', 'queueScope', 'accountId', 'username', 'note',
+          'passwordHash', 'passwordSalt', 'wrapSalt', 'wrappedIv',
+          'wrappedVaultKey', 'editCommitHash', 'status', 'rejectionReason',
+          'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.requestId == requestId
+        && data.queueScope == 'npb_firm_intake'
+        && isValidAccountId(data.accountId)
+        && data.accountId != bootstrappedAdminAccountId()
+        && isReqStr(data.username, 2, 160)
+        && isStr(data.note, 300)
+        && isReqStr(data.passwordHash, 1, 256)
+        && isReqStr(data.passwordSalt, 1, 128)
+        && isReqStr(data.wrapSalt, 1, 128)
+        && isReqStr(data.wrappedIv, 1, 128)
+        && isReqStr(data.wrappedVaultKey, 1, 8192)
+        && isValidHex64(data.editCommitHash)
+        && data.status in ['pending', 'approved', 'rejected']
+        && isStr(data.rejectionReason, 400)
+        && (data.reviewedBy == null || isValidId(data.reviewedBy))
+        && (data.reviewedAt == null || isStr(data.reviewedAt, 64))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     // ------------------------------------------------------------------------
     // Collection Rules
     // ------------------------------------------------------------------------
@@ -360,6 +456,7 @@ service cloud.firestore {
         && isValidPortalAccount(incoming(), accountId)
         && incoming().createdAt == request.time
         && !('lastProofReveal' in incoming())
+        && !('lastAdminProofReveal' in incoming())
         && (
           (
             accountId == bootstrappedAdminAccountId()
@@ -393,10 +490,24 @@ service cloud.firestore {
         && incoming().role == existing().role
         && incoming().spaceId == existing().spaceId
         && incoming().createdAt == existing().createdAt
-        && ('lastProofReveal' in incoming())
-        && isValidHex64(incoming().lastProofReveal)
-        && hashing.sha256(incoming().lastProofReveal.toUtf8()).toHexString().lower() == existing().editCommitHash
-        && incoming().editCommitHash != existing().editCommitHash
+        && (
+          (
+            ('lastProofReveal' in incoming())
+            && isValidHex64(incoming().lastProofReveal)
+            && hashing.sha256(incoming().lastProofReveal.toUtf8()).toHexString().lower() == existing().editCommitHash
+            && incoming().editCommitHash != existing().editCommitHash
+          )
+          || (
+            ('adminCommitHash' in existing())
+            && ('lastAdminProofReveal' in incoming())
+            && isValidHex64(incoming().lastAdminProofReveal)
+            && hashing.sha256(incoming().lastAdminProofReveal.toUtf8()).toHexString().lower() == existing().adminCommitHash
+            && (
+              !('adminCommitHash' in incoming())
+              || incoming().adminCommitHash != existing().adminCommitHash
+            )
+          )
+        )
         && (
           (incoming().role == 'admin' && incoming().clientDirectoryId == null && incoming().status == 'active')
           || (incoming().role == 'staff' && incoming().clientDirectoryId == null && incoming().status in ['active', 'revoked'])
@@ -413,6 +524,82 @@ service cloud.firestore {
           )
         );
       allow delete: if false;
+    }
+
+    match /pendingCredentials/{accountId} {
+      allow get: if isValidAccountId(accountId);
+      allow list: if false;
+      allow create: if isValidAccountId(accountId)
+        && isValidPendingCredential(incoming(), accountId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /registrationRequests/{accountId} {
+      allow get: if isValidAccountId(accountId);
+      allow list: if existing().queueScope == 'npb_firm_intake';
+      allow create: if isValidAccountId(accountId)
+        && isValidRegistrationRequest(incoming(), accountId)
+        && incoming().status == 'pending'
+        && incoming().rejectionReason == ''
+        && incoming().assignedClientDirectoryId == null
+        && incoming().reviewedBy == null
+        && incoming().reviewedAt == null
+        && incoming().createdAt == request.time;
+      allow update: if isValidAccountId(accountId)
+        && isValidRegistrationRequest(incoming(), accountId)
+        && incoming().accountId == existing().accountId
+        && incoming().queueScope == existing().queueScope
+        && incoming().username == existing().username
+        && incoming().companyName == existing().companyName
+        && incoming().tradeName == existing().tradeName
+        && incoming().tin == existing().tin
+        && incoming().rdoCode == existing().rdoCode
+        && incoming().taxClassification == existing().taxClassification
+        && incoming().contactInfo == existing().contactInfo
+        && incoming().acceptedTermsAt == existing().acceptedTermsAt
+        && incoming().acceptedTermsVersion == existing().acceptedTermsVersion
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['approved', 'rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'rejectionReason', 'assignedClientDirectoryId',
+          'reviewedBy', 'reviewedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidAccountId(accountId)
+        && existing().queueScope == 'npb_firm_intake'
+        && existing().status in ['approved', 'rejected'];
+    }
+
+    match /passwordResetRequests/{requestId} {
+      allow get: if isValidResetRequestId(requestId);
+      allow list: if existing().queueScope == 'npb_firm_intake';
+      allow create: if isValidResetRequestId(requestId)
+        && isValidPasswordResetRequest(incoming(), requestId)
+        && incoming().status == 'pending'
+        && incoming().rejectionReason == ''
+        && incoming().reviewedBy == null
+        && incoming().reviewedAt == null
+        && incoming().createdAt == request.time;
+      allow update: if isValidResetRequestId(requestId)
+        && isValidPasswordResetRequest(incoming(), requestId)
+        && incoming().requestId == existing().requestId
+        && incoming().queueScope == existing().queueScope
+        && incoming().accountId == existing().accountId
+        && incoming().username == existing().username
+        && incoming().note == existing().note
+        && incoming().passwordHash == existing().passwordHash
+        && incoming().passwordSalt == existing().passwordSalt
+        && incoming().wrapSalt == existing().wrapSalt
+        && incoming().wrappedIv == existing().wrappedIv
+        && incoming().wrappedVaultKey == existing().wrappedVaultKey
+        && incoming().editCommitHash == existing().editCommitHash
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['approved', 'rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidResetRequestId(requestId)
+        && existing().queueScope == 'npb_firm_intake';
     }
 
     match /cloudSpaces/{spaceId} {
@@ -504,7 +691,7 @@ service cloud.firestore {
             && incoming().createdAt == existing().createdAt
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'assignedEmail', 'splitGroupId', 'entryKind', 'auditStatus', 'auditNote',
-              'date', 'month', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
+              'date', 'month', 'filingYear', 'branchTradeName', 'payor', 'tin', 'address', 'address2',
               'category', 'privateOrGovt', 'payeeClassification', 'supportingDocs',
               'referenceNo', 'particular', 'accountTitle', 'withholdingAgent',
               'nonVatExempt', 'grossOfVat', 'netOfVat', 'vat', 'total',

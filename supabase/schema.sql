@@ -40,19 +40,51 @@ CREATE TABLE IF NOT EXISTS public.user_profiles (
   email text NOT NULL UNIQUE,
   full_name text NOT NULL DEFAULT '',
   role text NOT NULL DEFAULT 'client'
-    CHECK (role IN ('admin', 'client')),
+    CHECK (role IN ('admin', 'staff', 'client')),
+  status text NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'active', 'rejected', 'revoked')),
   client_directory_id uuid REFERENCES public.client_directories(id) ON DELETE SET NULL,
+  company_name text NOT NULL DEFAULT '',
+  trade_name text NOT NULL DEFAULT '',
+  tin text NOT NULL DEFAULT '',
+  rdo_code text NOT NULL DEFAULT '',
+  tax_classification text NOT NULL DEFAULT 'VAT'
+    CHECK (tax_classification IN ('VAT', 'NON_VAT')),
+  contact_info text NOT NULL DEFAULT '',
+  rejection_reason text NOT NULL DEFAULT '',
+  accepted_terms_at timestamptz,
+  accepted_terms_version text NOT NULL DEFAULT '1.0',
+  reviewed_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
+  reviewed_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.user_profiles
+  ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active',
+  ADD COLUMN IF NOT EXISTS company_name text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS trade_name text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS tin text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS rdo_code text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS tax_classification text NOT NULL DEFAULT 'VAT',
+  ADD COLUMN IF NOT EXISTS contact_info text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS rejection_reason text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS accepted_terms_at timestamptz,
+  ADD COLUMN IF NOT EXISTS accepted_terms_version text NOT NULL DEFAULT '1.0',
+  ADD COLUMN IF NOT EXISTS reviewed_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
+
 CREATE INDEX IF NOT EXISTS idx_user_profiles_role ON public.user_profiles(role);
+CREATE INDEX IF NOT EXISTS idx_user_profiles_status ON public.user_profiles(status);
 CREATE INDEX IF NOT EXISTS idx_user_profiles_client ON public.user_profiles(client_directory_id);
 
 -- View named `profiles` with security_invoker so user_profiles RLS is strictly enforced
 CREATE OR REPLACE VIEW public.profiles
 WITH (security_invoker = true) AS
-SELECT id, email, full_name, role, client_directory_id, created_at, updated_at
+SELECT id, email, full_name, role, status, client_directory_id, company_name, trade_name,
+       tin, rdo_code, tax_classification, contact_info, rejection_reason,
+       accepted_terms_at, accepted_terms_version, reviewed_by, reviewed_at,
+       created_at, updated_at
 FROM public.user_profiles;
 
 REVOKE ALL ON public.profiles FROM anon, public;
@@ -221,8 +253,22 @@ DECLARE
 BEGIN
   meta_name := COALESCE(NEW.raw_user_meta_data ->> 'full_name', '');
 
-  INSERT INTO public.user_profiles (id, email, full_name, role, client_directory_id)
-  VALUES (NEW.id, NEW.email, meta_name, 'client', NULL)
+  INSERT INTO public.user_profiles (
+    id, email, full_name, role, status, client_directory_id,
+    company_name, trade_name, tin, rdo_code, tax_classification,
+    contact_info, accepted_terms_at, accepted_terms_version
+  )
+  VALUES (
+    NEW.id, NEW.email, meta_name, 'client', 'pending', NULL,
+    COALESCE(NEW.raw_user_meta_data ->> 'company_name', ''),
+    COALESCE(NEW.raw_user_meta_data ->> 'trade_name', ''),
+    COALESCE(NEW.raw_user_meta_data ->> 'tin', ''),
+    COALESCE(NEW.raw_user_meta_data ->> 'rdo_code', ''),
+    CASE WHEN COALESCE(NEW.raw_user_meta_data ->> 'tax_classification', 'VAT') = 'NON_VAT' THEN 'NON_VAT' ELSE 'VAT' END,
+    COALESCE(NEW.raw_user_meta_data ->> 'contact_info', ''),
+    CASE WHEN NEW.raw_user_meta_data ? 'accepted_terms_at' THEN (NEW.raw_user_meta_data ->> 'accepted_terms_at')::timestamptz ELSE NULL END,
+    COALESCE(NEW.raw_user_meta_data ->> 'accepted_terms_version', '1.0')
+  )
   ON CONFLICT (id) DO UPDATE
     SET email = EXCLUDED.email,
         full_name = CASE WHEN EXCLUDED.full_name <> '' THEN EXCLUDED.full_name ELSE public.user_profiles.full_name END;
@@ -246,7 +292,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-  SELECT role FROM public.user_profiles WHERE id = auth.uid() LIMIT 1;
+  SELECT role FROM public.user_profiles WHERE id = auth.uid() AND status = 'active' LIMIT 1;
 $$;
 
 CREATE OR REPLACE FUNCTION public.current_user_client_id()
@@ -256,7 +302,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-  SELECT client_directory_id FROM public.user_profiles WHERE id = auth.uid() LIMIT 1;
+  SELECT client_directory_id FROM public.user_profiles WHERE id = auth.uid() AND status = 'active' LIMIT 1;
 $$;
 
 CREATE OR REPLACE FUNCTION public.is_admin()
@@ -266,7 +312,10 @@ STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-  SELECT COALESCE((SELECT role = 'admin' FROM public.user_profiles WHERE id = auth.uid() LIMIT 1), false);
+  SELECT COALESCE(
+    (SELECT role IN ('admin', 'staff') AND status = 'active' FROM public.user_profiles WHERE id = auth.uid() LIMIT 1),
+    false
+  );
 $$;
 
 REVOKE ALL ON FUNCTION public.current_user_role() FROM anon, public;

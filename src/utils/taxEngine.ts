@@ -65,6 +65,32 @@ export function isValidTinDigits(digits: string): boolean {
   return digits.length === 9 || digits.length === 12;
 }
 
+export function isPlaceholderTin(tin: string): boolean {
+  const digits = normalizeTinDigits(tin);
+  return digits.length > 0 && /^0+$/.test(digits);
+}
+
+export function findDuplicateCompositeKeys(
+  rows: Pick<LedgerRow, 'id' | 'tin' | 'referenceNo' | 'date'>[]
+): Set<string> {
+  const seen = new Map<string, string[]>();
+  for (const r of rows) {
+    const tinDigits = normalizeTinDigits(r.tin);
+    const ref = (r.referenceNo ?? '').trim().toUpperCase();
+    const dt = (r.date ?? '').trim();
+    if (!tinDigits || !ref || ref === '-' || ref === 'N/A' || !dt) continue;
+    const key = `${tinDigits}|${ref}|${dt}`;
+    const list = seen.get(key) ?? [];
+    list.push(r.id);
+    seen.set(key, list);
+  }
+  const dupIds = new Set<string>();
+  seen.forEach((ids) => {
+    if (ids.length > 1) ids.forEach((id) => dupIds.add(id));
+  });
+  return dupIds;
+}
+
 export function deriveMonthFromDate(dateStr: string): string {
   const trimmed = (dateStr || '').trim();
   if (!trimmed) return '';
@@ -641,6 +667,13 @@ export function auditRow(row: LedgerRow, mode: LedgerMode = 'SALES'): AuditIssue
       severity: 'error',
       field: 'tin',
       message: `TIN has ${digits.length} digits (must be 9 or 12 digits)`,
+    });
+  } else if (isPlaceholderTin(row.tin)) {
+    issues.push({
+      code: 'PLACEHOLDER_TIN',
+      severity: 'warning',
+      field: 'tin',
+      message: 'Placeholder TIN (all zeros) — verify actual BIR TIN before filing',
     });
   }
 

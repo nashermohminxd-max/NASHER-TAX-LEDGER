@@ -30,13 +30,34 @@ import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useAuth } from '@/lib/authContext';
 import { subscribeBrowserSync } from '@/lib/browserSync';
 import { formatFirestoreErrorMessage } from '@/lib/firebase';
+import { PendingApprovalsPanel } from '@/components/PendingApprovalsPanel';
 import {
+  approvePasswordResetRequestCloud,
+  approveRegistrationRequestCloud,
+  assignClientCredentialsCloud,
+  deletePasswordResetRequestCloud,
+  deleteRegistrationRequestCloud,
   getPendingLocalPreviewSummary,
+  rejectPasswordResetRequestCloud,
+  rejectRegistrationRequestCloud,
   subscribeClientDirectoriesCloud,
+  subscribePasswordResetRequestsCloud,
+  subscribeRegistrationRequestsCloud,
   subscribeStaffAccountsCloud,
   subscribeVaultFilesCloud,
   syncLocalPreviewClientsToCloud,
 } from '@/lib/firebaseStore';
+import {
+  activateLocalRegistrationUser,
+  approveLocalPasswordResetRequest,
+  deleteLocalPasswordResetRequest,
+  deleteLocalRegistrationRequest,
+  listLocalPasswordResetRequests,
+  listLocalRegistrationRequests,
+  rejectLocalPasswordResetRequest,
+  resetLocalApprovedUserPassword,
+  updateLocalRegistrationDecision,
+} from '@/lib/registrationStore';
 import {
   createClientDirectoryWithCredentials,
   createStaffMasterDirectory,
@@ -53,6 +74,8 @@ import type { SyncStatus } from '@/lib/supabase';
 import { formatFileSize } from '@/lib/vaultService';
 import type {
   ClientDirectory,
+  PasswordResetRequest,
+  RegistrationRequest,
   StaffDirectoryAccount,
   TaxClassification,
   VaultXlsxFile,
@@ -67,10 +90,12 @@ export const AdminDashboardPage: React.FC = () => {
   const isOwnerAdmin = user?.role === 'admin';
   const isStaffUser = user?.role === 'staff';
 
-  const [activeSection, setActiveSection] = useState<'CLIENTS' | 'STAFF'>('CLIENTS');
+  const [activeSection, setActiveSection] = useState<'CLIENTS' | 'STAFF' | 'APPROVALS'>('CLIENTS');
   const [directories, setDirectories] = useState<ClientDirectory[]>([]);
   const [vaultFiles, setVaultFiles] = useState<VaultXlsxFile[]>([]);
   const [staffAccounts, setStaffAccounts] = useState<StaffDirectoryAccount[]>([]);
+  const [registrationRequests, setRegistrationRequests] = useState<RegistrationRequest[]>([]);
+  const [passwordResetRequests, setPasswordResetRequests] = useState<PasswordResetRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [taxFilter, setTaxFilter] = useState<'ALL' | TaxClassification>('ALL');
@@ -301,7 +326,190 @@ export const AdminDashboardPage: React.FC = () => {
   }, [clientId, isCloudSyncMode, isOwnerAdmin, showToast, user]);
 
   useEffect(() => {
-    if (!isOwnerAdmin && activeSection === 'STAFF') {
+    if (!isOwnerAdmin) {
+      setRegistrationRequests([]);
+      setPasswordResetRequests([]);
+      return undefined;
+    }
+    if (isCloudSyncMode) {
+      const unsubReq = subscribeRegistrationRequestsCloud(
+        (items) => setRegistrationRequests(items),
+        (err) => showToast(formatFirestoreErrorMessage(err), 'error')
+      );
+      const unsubReset = subscribePasswordResetRequestsCloud(
+        (items) => setPasswordResetRequests(items),
+        (err) => showToast(formatFirestoreErrorMessage(err), 'error')
+      );
+      return () => {
+        unsubReq();
+        unsubReset();
+      };
+    }
+    setRegistrationRequests(listLocalRegistrationRequests());
+    setPasswordResetRequests(listLocalPasswordResetRequests());
+    const unsubLocal = subscribeBrowserSync(() => {
+      setRegistrationRequests(listLocalRegistrationRequests());
+      setPasswordResetRequests(listLocalPasswordResetRequests());
+    });
+    return () => unsubLocal();
+  }, [isCloudSyncMode, isOwnerAdmin, showToast]);
+
+  const pendingApprovalsCount = useMemo(
+    () =>
+      registrationRequests.filter((r) => r.status === 'pending').length +
+      passwordResetRequests.filter((r) => r.status === 'pending').length,
+    [passwordResetRequests, registrationRequests]
+  );
+
+  const handleApproveRegistration = useCallback(
+    async (params: {
+      request: RegistrationRequest;
+      clientDirectoryId?: string;
+      initialPassword?: string;
+    }) => {
+      if (isCloudSyncMode) {
+        await approveRegistrationRequestCloud(params);
+      } else {
+        let targetDirId = params.clientDirectoryId?.trim() ?? '';
+        if (!targetDirId) {
+          const created = await createClientDirectoryWithCredentials({
+            companyName: params.request.companyName,
+            tradeName: params.request.tradeName,
+            tin: params.request.tin,
+            rdoCode: params.request.rdoCode,
+            taxClassification: params.request.taxClassification,
+            assignLogin: false,
+          });
+          targetDirId = created.directory.id;
+        }
+        await activateLocalRegistrationUser({
+          accountId: params.request.accountId,
+          clientDirectoryId: targetDirId,
+          reviewedBy: user?.id ?? 'admin',
+          overridePassword: params.initialPassword,
+        });
+        setRegistrationRequests(listLocalRegistrationRequests());
+        setDirectories(await listClientDirectories());
+      }
+      showToast(
+        params.initialPassword
+          ? `Approved ${params.request.companyName}, created its client directory, and set a new password.`
+          : `Approved ${params.request.companyName} and created its client directory automatically.`,
+        'success'
+      );
+    },
+    [isCloudSyncMode, showToast, user?.id]
+  );
+
+  const handleResetApprovedRegistrationPassword = useCallback(
+    async (params: { request: RegistrationRequest; newPassword: string }) => {
+      if (!params.request.assignedClientDirectoryId) {
+        throw new Error('No client directory is assigned to this account.');
+      }
+      if (isCloudSyncMode) {
+        await assignClientCredentialsCloud({
+          clientDirectoryId: params.request.assignedClientDirectoryId,
+          companyName: params.request.companyName,
+          email: params.request.username,
+          password: params.newPassword,
+        });
+      } else {
+        await resetLocalApprovedUserPassword({
+          username: params.request.username,
+          newPassword: params.newPassword,
+        });
+      }
+      showToast(`Password reset for ${params.request.username}.`, 'success');
+    },
+    [isCloudSyncMode, showToast]
+  );
+
+  const handleRejectRegistration = useCallback(
+    async (params: { request: RegistrationRequest; reason: string }) => {
+      if (isCloudSyncMode) {
+        await rejectRegistrationRequestCloud(params);
+      } else {
+        updateLocalRegistrationDecision({
+          accountId: params.request.accountId,
+          status: 'rejected',
+          assignedClientDirectoryId: null,
+          rejectionReason: params.reason,
+          reviewedBy: user?.id ?? 'admin',
+        });
+        setRegistrationRequests(listLocalRegistrationRequests());
+      }
+      showToast(`Rejected ${params.request.companyName}.`, 'success');
+    },
+    [isCloudSyncMode, showToast, user?.id]
+  );
+
+  const handleApproveResetRequest = useCallback(
+    async (params: { request: PasswordResetRequest; overridePassword?: string }) => {
+      if (isCloudSyncMode) {
+        await approvePasswordResetRequestCloud(params);
+      } else {
+        await approveLocalPasswordResetRequest({
+          requestId: params.request.requestId,
+          reviewedBy: user?.id ?? 'admin',
+          overridePassword: params.overridePassword,
+        });
+        setPasswordResetRequests(listLocalPasswordResetRequests());
+      }
+      showToast(
+        params.overridePassword
+          ? `Approved reset for ${params.request.username} with a different password.`
+          : `Approved requested password for ${params.request.username}.`,
+        'success'
+      );
+    },
+    [isCloudSyncMode, showToast, user?.id]
+  );
+
+  const handleRejectResetRequest = useCallback(
+    async (params: { request: PasswordResetRequest; reason: string }) => {
+      if (isCloudSyncMode) {
+        await rejectPasswordResetRequestCloud(params);
+      } else {
+        rejectLocalPasswordResetRequest({
+          requestId: params.request.requestId,
+          reason: params.reason,
+          reviewedBy: user?.id ?? 'admin',
+        });
+        setPasswordResetRequests(listLocalPasswordResetRequests());
+      }
+      showToast(`Rejected password reset request for ${params.request.username}.`, 'success');
+    },
+    [isCloudSyncMode, showToast, user?.id]
+  );
+
+  const handleDeleteRegistration = useCallback(
+    async (request: RegistrationRequest) => {
+      if (isCloudSyncMode) {
+        await deleteRegistrationRequestCloud(request.accountId);
+      } else {
+        deleteLocalRegistrationRequest(request.accountId);
+        setRegistrationRequests(listLocalRegistrationRequests());
+      }
+      showToast(`Deleted decision record for ${request.companyName}.`, 'success');
+    },
+    [isCloudSyncMode, showToast]
+  );
+
+  const handleDeleteResetRequest = useCallback(
+    async (request: PasswordResetRequest) => {
+      if (isCloudSyncMode) {
+        await deletePasswordResetRequestCloud(request.requestId);
+      } else {
+        deleteLocalPasswordResetRequest(request.requestId);
+        setPasswordResetRequests(listLocalPasswordResetRequests());
+      }
+      showToast(`Deleted password reset request for ${request.username}.`, 'success');
+    },
+    [isCloudSyncMode, showToast]
+  );
+
+  useEffect(() => {
+    if (!isOwnerAdmin && (activeSection === 'STAFF' || activeSection === 'APPROVALS')) {
       setActiveSection('CLIENTS');
     }
   }, [activeSection, isOwnerAdmin]);
@@ -652,6 +860,34 @@ export const AdminDashboardPage: React.FC = () => {
               </span>
             </button>
           )}
+
+          {isOwnerAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveSection('APPROVALS')}
+              className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                activeSection === 'APPROVALS'
+                  ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                  : 'text-slate-600 hover:bg-white/80 hover:text-slate-900'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <UserPlus className="h-4 w-4 shrink-0" />
+                <span>Pending Approvals</span>
+              </span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 tabular-nums-mono text-[10px] font-bold ${
+                  pendingApprovalsCount > 0
+                    ? 'bg-amber-100 text-amber-800'
+                    : activeSection === 'APPROVALS'
+                    ? 'bg-white text-[#0B4DA2]'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {pendingApprovalsCount}
+              </span>
+            </button>
+          )}
         </nav>
 
         <div className="border-t border-slate-200/70 p-4 space-y-2.5">
@@ -820,7 +1056,20 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {activeSection === 'STAFF' && isOwnerAdmin ? (
+          {activeSection === 'APPROVALS' && isOwnerAdmin ? (
+            <PendingApprovalsPanel
+              requests={registrationRequests}
+              directories={directories}
+              onApprove={handleApproveRegistration}
+              onResetPassword={handleResetApprovedRegistrationPassword}
+              onReject={handleRejectRegistration}
+              onDeleteRegistration={handleDeleteRegistration}
+              resetRequests={passwordResetRequests}
+              onApproveReset={handleApproveResetRequest}
+              onRejectReset={handleRejectResetRequest}
+              onDeleteResetRequest={handleDeleteResetRequest}
+            />
+          ) : activeSection === 'STAFF' && isOwnerAdmin ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#BBD6F2] bg-[#EBF3FC]/85 backdrop-blur-md px-4 py-3 text-xs leading-normal text-slate-800">
                 <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
@@ -1294,6 +1543,21 @@ export const AdminDashboardPage: React.FC = () => {
             <Users className="h-4 w-4 shrink-0" />
             <span className="whitespace-nowrap">Clients ({directories.length})</span>
           </button>
+
+          {isOwnerAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveSection('APPROVALS')}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold leading-tight cursor-pointer ${
+                activeSection === 'APPROVALS'
+                  ? 'bg-[#E7F0FC] text-[#0B4DA2]'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <UserPlus className="h-4 w-4 shrink-0" />
+              <span className="whitespace-nowrap">Approvals ({pendingApprovalsCount})</span>
+            </button>
+          )}
 
           {isOwnerAdmin && (
             <button

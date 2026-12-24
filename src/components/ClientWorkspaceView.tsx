@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   BarChart3,
   BookOpen,
@@ -17,21 +18,25 @@ import {
   X,
 } from 'lucide-react';
 import npbLogo from '@/assets/npb-logo.png';
-import { AnalyticsDashboard } from '@/components/AnalyticsDashboard';
 import { ChangePasswordModal } from '@/components/ChangePasswordModal';
 import { EntryComposer } from '@/components/EntryComposer';
-import {
-  ExportMonthModal,
-  type ExportFormat,
-  type ExportLedgerScope,
-} from '@/components/ExportMonthModal';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import type { ExportFormat, ExportLedgerScope } from '@/components/ExportMonthModal';
 import { LedgerTable } from '@/components/LedgerTable';
+import { LegalFooter } from '@/components/LegalFooter';
 import { MonthCoverBar } from '@/components/MonthCoverBar';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useAuth } from '@/lib/authContext';
 import { emitBrowserSync, subscribeBrowserSync } from '@/lib/browserSync';
 import { formatFirestoreErrorMessage } from '@/lib/firebase';
+
+const AnalyticsDashboard = React.lazy(() =>
+  import('@/components/AnalyticsDashboard').then((m) => ({ default: m.AnalyticsDashboard }))
+);
+const ExportMonthModal = React.lazy(() =>
+  import('@/components/ExportMonthModal').then((m) => ({ default: m.ExportMonthModal }))
+);
 import {
   subscribeClientLedgerBundleCloud,
   updateClientWorkspacePrefsCloud,
@@ -74,6 +79,7 @@ import {
   getRowExpectedActual,
   getRowFilingMonth,
   getRowFilingYear,
+  isPlaceholderTin,
   isValidTinDigits,
   nextCategoryCycle,
   normalizeTinDigits,
@@ -121,6 +127,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     isSupabaseMode || isCloudSyncMode ? 'syncing' : 'local'
   );
   const [syncError, setSyncError] = useState<string | undefined>(undefined);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [pendingOpsCount, setPendingOpsCount] = useState<number>(0);
 
   const [showComposer, setShowComposer] = useState<boolean>(true);
   const [editingRow, setEditingRow] = useState<LedgerRow | null>(null);
@@ -140,6 +150,9 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   const yearCoverRef = useRef<string>(yearCover);
   const vaultSyncChainRef = useRef<Promise<void>>(Promise.resolve());
   const reconciledClientRef = useRef<string | null>(null);
+  const initialClientLoadedRef = useRef<string | null>(null);
+  const userToggledTabRef = useRef<boolean>(false);
+  const autoSwitchedPeriodRef = useRef<string>('');
   const lastCloudPrefsRef = useRef<{
     monthCover: string;
     yearCover: string;
@@ -292,20 +305,41 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
   );
 
   useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
-    setLoading(true);
-    reconciledClientRef.current = null;
+    const isInitialForClient = initialClientLoadedRef.current !== client.id;
+    if (isInitialForClient) {
+      setLoading(true);
+      reconciledClientRef.current = null;
+      userToggledTabRef.current = false;
+      autoSwitchedPeriodRef.current = '';
+    }
 
     if (isCloudSyncMode) {
       setSyncStatus('syncing');
+      const scopedYear =
+        !isInitialForClient && /^\d{4}$/.test(yearCover) ? yearCover : undefined;
       const unsub = subscribeClientLedgerBundleCloud(
         {
           clientId: client.id,
           assignedEmail: client.assignedEmail ?? user?.email ?? '',
           isAdmin: isAdminMode || user?.role === 'admin' || user?.role === 'staff',
+          yearCover: scopedYear,
         },
         (bundle) => {
           if (!active) return;
+          const isFirstSnapshot = initialClientLoadedRef.current !== client.id;
+          initialClientLoadedRef.current = client.id;
           const normalizedYearCover =
             /^\d{4}$/.test(bundle.yearCover) &&
             Number(bundle.yearCover) >= 2026 &&
@@ -330,11 +364,15 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
 
           salesRowsRef.current = bundle.salesRows;
           expenseRowsRef.current = bundle.expenseRows;
-          monthCoverRef.current = bundle.monthCover;
-          yearCoverRef.current = normalizedYearCover;
+          if (isFirstSnapshot) {
+            monthCoverRef.current = bundle.monthCover;
+            yearCoverRef.current = normalizedYearCover;
+            setMonthCover(bundle.monthCover);
+            setYearCover(normalizedYearCover);
+          }
           lastCloudPrefsRef.current = {
-            monthCover: bundle.monthCover,
-            yearCover: normalizedYearCover,
+            monthCover: isFirstSnapshot ? bundle.monthCover : monthCoverRef.current,
+            yearCover: isFirstSnapshot ? normalizedYearCover : yearCoverRef.current,
             accountTitlesJson: JSON.stringify(bundle.accountTitles),
             customYearsJson: JSON.stringify(cleanedCustomYears),
           };
@@ -342,11 +380,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
           setExpenseRows(bundle.expenseRows);
           setTinDirectory(bundle.tinDirectory ?? []);
           setAccountTitles(resolvedAccountTitles);
-          setMonthCover(bundle.monthCover);
-          setYearCover(normalizedYearCover);
           setCustomYears(cleanedCustomYears);
           setSyncStatus('synced');
           setSyncError(undefined);
+          setPendingOpsCount(0);
           setLoading(false);
 
           if (reconciledClientRef.current !== client.id) {
@@ -547,6 +584,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     showToast,
     user?.email,
     user?.role,
+    yearCover,
   ]);
 
   useEffect(() => {
@@ -687,6 +725,26 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     return monthlyExpenseRows;
   }, [ledgerTab, monthlySalesRows, monthlyExpenseRows]);
 
+  const showZeroSalesPurchasesBanner =
+    ledgerTab === 'SALES' && monthlySalesRows.length === 0 && monthlyExpenseRows.length > 0;
+
+  useEffect(() => {
+    if (loading || userToggledTabRef.current) return;
+    const periodKey = `${client.id}::${monthCover}::${yearCover}`;
+    if (autoSwitchedPeriodRef.current === periodKey) return;
+    if (
+      ledgerTab === 'SALES' &&
+      monthlySalesRows.length === 0 &&
+      monthlyExpenseRows.length > 0
+    ) {
+      autoSwitchedPeriodRef.current = periodKey;
+      setLedgerTab('EXPENSE');
+    }
+  }, [client.id, ledgerTab, loading, monthCover, monthlyExpenseRows.length, monthlySalesRows.length, yearCover]);
+
+  const missingClientRdo = !client.rdoCode || !client.rdoCode.trim();
+  const placeholderClientTin = isPlaceholderTin(client.tin ?? '');
+
   const salesSummary = useMemo(() => computeLedgerTotals(monthlySalesRows, 'SALES'), [monthlySalesRows]);
   const expensesSummary = useMemo(
     () => computeLedgerTotals(monthlyExpenseRows, 'PURCHASES'),
@@ -735,7 +793,10 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
     newRows: LedgerRow[],
     replaceRowId?: string
   ) => {
-    if (isSupabaseMode || isCloudSyncMode) setSyncStatus('syncing');
+    if (isSupabaseMode || isCloudSyncMode) {
+      setSyncStatus('syncing');
+      if (!isOnline) setPendingOpsCount((n) => n + 1);
+    }
     try {
       const tagged = newRows.map((r) => ({
         ...r,
@@ -825,12 +886,14 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       if (isSupabaseMode || isCloudSyncMode) {
         setSyncStatus('synced');
         setSyncError(undefined);
+        if (isOnline) setPendingOpsCount(0);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to save entry.';
       if (isSupabaseMode || isCloudSyncMode) {
         setSyncStatus('error');
         setSyncError(msg);
+        if (!isOnline) setPendingOpsCount((n) => n + 1);
       }
       showToast(msg, 'error');
     }
@@ -1472,7 +1535,8 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
 
             <div className="flex items-center gap-2 shrink-0">
               <SyncStatusBadge
-                status={syncStatus}
+                status={!isOnline && (isSupabaseMode || isCloudSyncMode) ? 'offline' : syncStatus}
+                pendingCount={pendingOpsCount}
                 errorMessage={syncError}
                 onRetry={isSupabaseMode || isCloudSyncMode ? () => void retryManualSync() : undefined}
               />
@@ -1538,6 +1602,24 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
               >
                 Retry Sync
               </button>
+            </div>
+          )}
+
+          {(missingClientRdo || placeholderClientTin) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200/90 bg-amber-50/85 px-4 py-2 text-xs text-amber-900">
+              <div className="flex items-start sm:items-center gap-2 min-w-0">
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+                <span className="break-words">
+                  <strong>Tax Profile Check:</strong>{' '}
+                  {[
+                    placeholderClientTin ? 'Client TIN is using placeholder 000-000-000-000' : '',
+                    missingClientRdo ? 'RDO code is not yet set' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  . Non-blocking — please verify before BIR filing.
+                </span>
+              </div>
             </div>
           )}
 
@@ -1718,6 +1800,7 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                           key={tab.id}
                           type="button"
                           onClick={() => {
+                            userToggledTabRef.current = true;
                             setLedgerTab(tab.id);
                             setEditingRow(null);
                             setNeedsReviewOnly(false);
@@ -1787,6 +1870,28 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                     onAddYear={handleAddYear}
                   />
 
+                  {showZeroSalesPurchasesBanner && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#BBD6F2] bg-[#F4F8FD] px-4 py-2.5 text-xs text-slate-800">
+                      <span className="font-medium">
+                        No Sales entries recorded for <strong>{monthCover}</strong>, but{' '}
+                        <strong>{monthlyExpenseRows.length}</strong> Purchases / Expenses{' '}
+                        {monthlyExpenseRows.length === 1 ? 'entry exists' : 'entries exist'}.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          userToggledTabRef.current = true;
+                          setLedgerTab('EXPENSE');
+                          setEditingRow(null);
+                          setNeedsReviewOnly(false);
+                        }}
+                        className="inline-flex h-8 shrink-0 items-center rounded-lg bg-[#0B4DA2] px-3 text-xs font-semibold text-white hover:bg-[#093E85] whitespace-nowrap cursor-pointer"
+                      >
+                        Switch to Expenses ({monthlyExpenseRows.length})
+                      </button>
+                    </div>
+                  )}
+
                   {/* Fast BIR Encoder */}
                   {showComposer && (
                     <div ref={composerRef}>
@@ -1796,6 +1901,13 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                         modeLabel={ledgerTab === 'EXPENSE' ? 'EXPENSES' : 'SALES'}
                         coveredMonth={monthCover}
                         coveredYear={yearCover}
+                        clientRdoCode={client.rdoCode}
+                        onSwitchMode={(nextMode) => {
+                          userToggledTabRef.current = true;
+                          setLedgerTab(nextMode === 'SALES' ? 'SALES' : 'EXPENSE');
+                          setEditingRow(null);
+                          setNeedsReviewOnly(false);
+                        }}
                         onChangeCoveredMonth={setMonthCover}
                         onChangeCoveredYear={(yr) => {
                           if (!availableYears.includes(yr)) {
@@ -1861,23 +1973,35 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
                     onChangeYearCover={setYearCover}
                     onAddYear={handleAddYear}
                   />
-                  <AnalyticsDashboard
-                    activeMode={taxMode}
-                    salesRows={salesRows}
-                    purchasesRows={expenseRows}
-                    monthCover={monthCover}
-                    yearCover={yearCover}
-                    onSelectMonthCover={setMonthCover}
-                    onInspectFlaggedRows={(targetMode) => {
-                      setLedgerTab(targetMode === 'SALES' ? 'SALES' : 'EXPENSE');
-                      setNeedsReviewOnly(true);
-                      setSection('LEDGER');
-                    }}
-                  />
+                  <ErrorBoundary variant="inline" label="Monthly Analytics">
+                    <Suspense
+                      fallback={
+                        <div className="rounded-2xl border border-white/90 bg-white/80 p-10 text-center text-xs text-slate-500">
+                          Loading analytics dashboard...
+                        </div>
+                      }
+                    >
+                      <AnalyticsDashboard
+                        activeMode={taxMode}
+                        salesRows={salesRows}
+                        purchasesRows={expenseRows}
+                        monthCover={monthCover}
+                        yearCover={yearCover}
+                        onSelectMonthCover={setMonthCover}
+                        onInspectFlaggedRows={(targetMode) => {
+                          userToggledTabRef.current = true;
+                          setLedgerTab(targetMode === 'SALES' ? 'SALES' : 'EXPENSE');
+                          setNeedsReviewOnly(true);
+                          setSection('LEDGER');
+                        }}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
               )}
             </>
           )}
+          <LegalFooter compact />
         </main>
       </div>
 
@@ -2027,20 +2151,26 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
       )}
 
       {/* Export Month Modal */}
-      <ExportMonthModal
-        isOpen={exportModalFormat !== null}
-        initialFormat={exportModalFormat ?? 'XLSX'}
-        initialMode={taxMode}
-        activeMonthCover={monthCover}
-        activeYearCover={yearCover}
-        availableYears={availableYears}
-        clientSlug={client.slug}
-        clientName={client.companyName}
-        salesRows={salesRows}
-        purchasesRows={expenseRows}
-        onClose={() => setExportModalFormat(null)}
-        onExecuteExport={handleExecuteExport}
-      />
+      {exportModalFormat !== null && (
+        <ErrorBoundary variant="inline" label="Export Modal">
+          <Suspense fallback={null}>
+            <ExportMonthModal
+              isOpen={true}
+              initialFormat={exportModalFormat}
+              initialMode={taxMode}
+              activeMonthCover={monthCover}
+              activeYearCover={yearCover}
+              availableYears={availableYears}
+              clientSlug={client.slug}
+              clientName={client.companyName}
+              salesRows={salesRows}
+              purchasesRows={expenseRows}
+              onClose={() => setExportModalFormat(null)}
+              onExecuteExport={handleExecuteExport}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* Confirmation Dialog */}
       {confirmAction && (
@@ -2072,14 +2202,16 @@ export const ClientWorkspaceView: React.FC<ClientWorkspaceViewProps> = ({
         </div>
       )}
 
-      {!isAdminMode && user && (
-        <ChangePasswordModal
-          isOpen={showChangePassword}
-          userId={user.id}
-          usernameLabel={user.email}
-          onClose={() => setShowChangePassword(false)}
-          onSuccess={(msg) => showToast(msg)}
-        />
+      {!isAdminMode && user && showChangePassword && (
+        <ErrorBoundary variant="inline" label="Change Password">
+          <ChangePasswordModal
+            isOpen={true}
+            userId={user.id}
+            usernameLabel={user.email}
+            onClose={() => setShowChangePassword(false)}
+            onSuccess={(msg) => showToast(msg)}
+          />
+        </ErrorBoundary>
       )}
 
       {/* Toast */}
