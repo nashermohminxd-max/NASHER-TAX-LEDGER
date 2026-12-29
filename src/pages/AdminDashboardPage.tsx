@@ -62,6 +62,7 @@ import {
   createClientDirectoryWithCredentials,
   createStaffMasterDirectory,
   deleteClientDirectory,
+  deleteStaffMasterDirectory,
   getClientDirectoryById,
   listClientDirectories,
   listStaffMasterDirectories,
@@ -743,6 +744,24 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const handleDeleteStaffAccount = async () => {
+    if (!staffEditTarget) return;
+    if (!window.confirm(`Are you sure you want to delete staff directory "${staffEditTarget.fullName || staffEditTarget.username}"? This action cannot be undone.`)) {
+      return;
+    }
+    setSavingStaffEdit(true);
+    try {
+      await deleteStaffMasterDirectory(staffEditTarget.staffAccountId);
+      setStaffAccounts((prev) => prev.filter((s) => s.staffAccountId !== staffEditTarget.staffAccountId));
+      setStaffEditTarget(null);
+      showToast(`Deleted staff directory ${staffEditTarget.username}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to delete staff directory.', 'error');
+    } finally {
+      setSavingStaffEdit(false);
+    }
+  };
+
   // Drill-down Admin Inspection View
   if (clientId) {
     if (drillDownLoading) {
@@ -1139,14 +1158,27 @@ export const AdminDashboardPage: React.FC = () => {
                           <div className="text-[11px] text-slate-500">
                             Separate Master Directory · Not synced with Admin
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => openManageStaffModal(staff)}
-                            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                          >
-                            <KeyRound className="h-3.5 w-3.5 shrink-0" />
-                            <span>Manage Access / Reset Password</span>
-                          </button>
+                          <div className="flex items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => openManageStaffModal(staff)}
+                              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                              <span>Manage Access</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStaffEditTarget(staff);
+                                void handleDeleteStaffAccount();
+                              }}
+                              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1187,14 +1219,28 @@ export const AdminDashboardPage: React.FC = () => {
                                 </span>
                               </td>
                               <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => openManageStaffModal(staff)}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                >
-                                  <KeyRound className="h-3 w-3 shrink-0" />
-                                  <span>Manage / Reset Password</span>
-                                </button>
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => openManageStaffModal(staff)}
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    <KeyRound className="h-3 w-3 shrink-0" />
+                                    <span>Manage / Reset</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setStaffEditTarget(staff);
+                                      void handleDeleteStaffAccount();
+                                    }}
+                                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                    title="Delete staff directory"
+                                  >
+                                    <Trash2 className="h-3 w-3 shrink-0" />
+                                    <span>Delete</span>
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -2095,25 +2141,35 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
-                {staffEditTarget.status === 'active' ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {staffEditTarget.status === 'active' ? (
+                    <button
+                      type="button"
+                      disabled={savingStaffEdit}
+                      onClick={() => void handleUpdateStaffAccount('revoke')}
+                      className="inline-flex h-9 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-60"
+                    >
+                      Revoke Access
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={savingStaffEdit}
+                      onClick={() => void handleUpdateStaffAccount('reactivate')}
+                      className="inline-flex h-9 items-center justify-center rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
+                    >
+                      {savingStaffEdit ? 'Saving...' : 'Reactivate Staff Login'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={savingStaffEdit}
-                    onClick={() => void handleUpdateStaffAccount('revoke')}
-                    className="inline-flex h-9 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-60"
+                    onClick={() => void handleDeleteStaffAccount()}
+                    className="inline-flex h-9 items-center justify-center rounded-xl border border-rose-300 bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer disabled:opacity-60"
                   >
-                    Revoke Access
+                    Delete
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={savingStaffEdit}
-                    onClick={() => void handleUpdateStaffAccount('reactivate')}
-                    className="inline-flex h-9 items-center justify-center rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
-                  >
-                    {savingStaffEdit ? 'Saving...' : 'Reactivate Staff Login'}
-                  </button>
-                )}
+                </div>
 
                 <div className="flex items-center gap-2 ml-auto">
                   <button

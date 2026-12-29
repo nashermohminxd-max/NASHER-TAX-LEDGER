@@ -17,6 +17,7 @@ import {
   createClientDirectoryCloud,
   createStaffMasterDirectoryCloud,
   deleteClientDirectoryCloud,
+  deleteStaffMasterDirectoryCloud,
   deleteLedgerRowCloud,
   deleteVaultFileCloud,
   downloadVaultFileBlobCloud,
@@ -1183,6 +1184,13 @@ export async function deleteClientDirectory(clientId: string): Promise<void> {
       PORTAL_KEYS.VAULT_FILES,
       vaultFiles.filter((f) => f.clientDirectoryId !== clientId)
     );
+    try {
+      const regs = safeLoadJson<any[]>('npb_local_registration_requests_v1', []);
+      const filteredRegs = regs.filter((r) => r.assignedClientDirectoryId !== clientId);
+      safeSaveJson('npb_local_registration_requests_v1', filteredRegs);
+    } catch {
+      // ignore
+    }
     emitBrowserSync('DIRECTORIES', clientId);
     emitBrowserSync('VAULT', clientId);
     return;
@@ -1328,6 +1336,22 @@ export async function updateStaffMasterDirectoryStatus(params: {
     };
   }
   throw new Error('Staff directory updates require Central Cloud Sync.');
+}
+
+export async function deleteStaffMasterDirectory(staffAccountId: string): Promise<void> {
+  await requireAdminUser();
+  if (isCloudSyncActive()) {
+    await deleteStaffMasterDirectoryCloud(staffAccountId);
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    const users = loadPreviewUsers();
+    const remaining = users.filter((u) => u.id !== staffAccountId || u.role !== 'staff');
+    savePreviewUsers(remaining);
+    emitBrowserSync('SESSION');
+    return;
+  }
+  throw new Error('Staff directory deletion requires Central Cloud Sync.');
 }
 
 // ----------------------------------------------------------------------------

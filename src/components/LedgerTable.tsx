@@ -722,7 +722,17 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                           </div>
                         </td>
                         <td className="px-2.5 py-2.5 whitespace-nowrap leading-normal text-slate-700">
-                          {row.payeeClassification ?? 'N/A'}
+                          <div className="flex items-center justify-between gap-2">
+                            <span>{row.payeeClassification ?? 'N/A'}</span>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteRow(row.id)}
+                              title="Delete entry"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </td>
                         <td className="px-2.5 py-2.5 tabular-nums-mono whitespace-nowrap leading-normal text-slate-700">
                           {row.tin || '-'}

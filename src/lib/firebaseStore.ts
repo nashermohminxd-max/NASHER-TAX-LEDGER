@@ -1494,6 +1494,44 @@ export async function updateStaffMasterDirectoryCloud(params: {
   };
 }
 
+export async function deleteStaffMasterDirectoryCloud(staffAccountId: string): Promise<void> {
+  const session = requireActiveCloudSession();
+  if (session.user.role !== 'admin' || !session.adminPrivateKeyB64) {
+    throw new Error('Firm administrator authorization required.');
+  }
+  const cleanStaffId = clampStr(staffAccountId, 128);
+  const indexRef = doc(db, 'cloudSpaces', session.spaceId, 'staffAccounts', cleanStaffId);
+  const portalRef = doc(db, 'portalAccounts', cleanStaffId);
+
+  try {
+    const indexSnap = await getDoc(indexRef);
+    if (indexSnap.exists()) {
+      const staffSpaceId = String(indexSnap.data().staffSpaceId ?? '');
+      if (staffSpaceId) {
+        try {
+          await deleteDoc(doc(db, 'cloudSpaces', staffSpaceId));
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    await deleteDoc(indexRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `cloudSpaces/${session.spaceId}/staffAccounts/${cleanStaffId}`);
+  }
+
+  try {
+    await deleteDoc(portalRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `portalAccounts/${cleanStaffId}`);
+  }
+}
+
 // ----------------------------------------------------------------------------
 // Local-to-Cloud One-Time & Manual Sync Migration
 // ----------------------------------------------------------------------------
@@ -2123,6 +2161,17 @@ export async function deleteClientDirectoryCloud(clientId: string): Promise<void
     }
   } catch {
     // non-fatal before directory cleanup
+  }
+
+  try {
+    const regSnap = await getDocs(
+      query(collection(db, 'registrationRequests'), where('assignedClientDirectoryId', '==', cleanId))
+    );
+    for (const regDoc of regSnap.docs) {
+      await deleteDoc(regDoc.ref);
+    }
+  } catch {
+    // non-fatal
   }
 
   const vaultPath = `${dirPath}/vaultFiles`;
